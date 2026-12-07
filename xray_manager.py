@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import socket
 import ssl
 import statistics
@@ -28,6 +29,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from net_utils import (
+    SUPPORTED_XRAY_VERSIONS,
     apply_mode_to_config,
     apply_proxy_security,
     apply_routing_to_config,
@@ -35,6 +37,7 @@ from net_utils import (
     download_geofiles,
     download_wintun,
     download_xray,
+    download_xray_version,
     is_admin,
     load_routing_set,
     xray_binary_name,
@@ -42,6 +45,30 @@ from net_utils import (
 from xray_errors import describe_exit_code
 
 logger = logging.getLogger(__name__)
+
+CORE_VERSION_RE = re.compile(r"^Xray\s+(\S+)", re.MULTILINE)
+CORE_CACHE_DIRNAME = "cores"
+RUNTIME_CONFIG_DUMP = "last-runtime-config.json"
+
+
+def probe_core_version(exe_path: Path, timeout: float = 5.0) -> str | None:
+    """Версия бинаря Xray (`xray version`), либо None."""
+    try:
+        result = subprocess.run(
+            [str(exe_path), "version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=(
+                subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            ),
+        )
+    except Exception as e:
+        logger.debug("probe_core_version(%s): %s", exe_path, e)
+        return None
+    match = CORE_VERSION_RE.search(result.stdout or "")
+    return match.group(1) if match else None
 
 DEFAULT_XRAY_CFG = {
     "loglevel": "warning",
@@ -590,6 +617,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self.log_file = self.logs_dir / "x-ray.log"
         self.supervisor_log_file = self.logs_dir / "supervisor.log"
         self.xray_exe = self.bin_dir / xray_binary_name()
+        self.cores_dir = self.bin_dir / CORE_CACHE_DIRNAME
+        self._core_version: str | None = None
 
         self._config: dict = {}
         self._cleaner_task: asyncio.Task | None = None
@@ -688,12 +717,124 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # Подготовка бинарей
     # ------------------------------------------------------------------
     def ensure_xray_exe(self) -> Path:
+        """Гарантирует, что bin/xray.exe соответствует config.xray_version."""
+        selected = self.app.config.get("xray_version")
         if self.xray_exe.exists():
-            return self.xray_exe
+            if not selected:
+                return self.xray_exe
+            installed = self.get_core_version()
+            if installed is None or installed == selected:
+                return self.xray_exe
+            logger.info(
+                "Версия ядра %s не совпадает с выбранной %s — ставлю нужную",
+                installed, selected,
+            )
+            return self.install_core(selected)
         logger.info("%s не найден, скачиваю...", self.xray_exe.name)
+        if selected:
+            return self.install_core(selected)
         path = download_xray(self.bin_dir)
         self.xray_exe = path
+        self._core_version = None
         return path
+
+    def get_core_version(self) -> str | None:
+        """Версия активного бинаря (кэшируется в памяти)."""
+        if self._core_version is not None:
+            return self._core_version
+        if not self.xray_exe.exists():
+            return None
+        self._core_version = probe_core_version(self.xray_exe)
+        return self._core_version
+
+    def _cached_core_path(self, version: str) -> Path:
+        stem, suffix = os.path.splitext(xray_binary_name())
+        return self.cores_dir / f"{stem}-{version}{suffix}"
+
+    def install_core(self, version: str) -> Path:
+        """Ставит bin/xray.exe нужной версии (из кеша или скачиванием)."""
+        self.cores_dir.mkdir(parents=True, exist_ok=True)
+        cached = self._cached_core_path(version)
+        tmp = self.xray_exe.with_name(self.xray_exe.name + ".new")
+
+        for attempt in (1, 2):
+            if not cached.exists():
+                download_xray_version(version, self.cores_dir)
+            try:
+                # Копия, а не перемещение: кеш должен пережить переключение,
+                # иначе возврат к версии снова качал бы её из сети.
+                shutil.copy2(cached, tmp)
+                os.replace(tmp, self.xray_exe)
+            except OSError as e:
+                tmp.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"Не удалось подменить {self.xray_exe}: {e}"
+                ) from e
+            self._core_version = None
+            installed = self.get_core_version()
+            if installed == version:
+                logger.info("Ядро Xray переключено на %s", version)
+                return self.xray_exe
+            logger.warning(
+                "После установки версия ядра %r вместо %r (попытка %d)",
+                installed, version, attempt,
+            )
+            cached.unlink(missing_ok=True)
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Не удалось установить ядро Xray {version}: "
+                    f"бинарник сообщает версию {installed!r}"
+                )
+        return self.xray_exe
+
+    def prune_core_cache(self) -> None:
+        """Удаляет из кеша версии вне SUPPORTED_XRAY_VERSIONS текущего клиента."""
+        if not self.cores_dir.exists():
+            return
+        keep = set(SUPPORTED_XRAY_VERSIONS)
+        selected = self.app.config.get("xray_version")
+        if selected:
+            keep.add(str(selected))
+        pending = self.app.config.get("xray_version_pending_choice")
+        if isinstance(pending, dict) and pending.get("current"):
+            keep.add(str(pending["current"]))
+
+        stem, suffix = os.path.splitext(xray_binary_name())
+        prefix = f"{stem}-"
+        for path in self.cores_dir.iterdir():
+            if not path.is_file():
+                continue
+            name = path.name
+            if not name.startswith(prefix) or (suffix and not name.endswith(suffix)):
+                logger.debug("prune_core_cache: пропускаю %s", name)
+                continue
+            version = name[len(prefix):]
+            if suffix:
+                version = version[: -len(suffix)]
+            if not re.fullmatch(r"\d+(?:\.\d+)+", version):
+                logger.debug("prune_core_cache: имя не парсится как версия: %s", name)
+                continue
+            if version in keep:
+                continue
+            try:
+                path.unlink()
+                logger.info("prune_core_cache: удалено ядро %s", version)
+            except OSError as e:
+                logger.warning("prune_core_cache: не удалось удалить %s: %s", path, e)
+
+    def set_core_version(self, version: str) -> None:
+        """Останавливает Xray, ставит нужное ядро и сохраняет выбор."""
+        if self.is_running:
+            self.stop()
+        self.install_core(version)
+        self.app.config.set("xray_version", version)
+        self.app.config.save()
+
+    def update_geofiles(self) -> None:
+        """Останавливает Xray и перекачивает geo-файлы."""
+        if self.is_running:
+            self.stop()
+        download_geofiles(self.geo_dir, force=True)
 
     def ensure_geofiles(self) -> None:
         try:
@@ -856,7 +997,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         runtime = apply_transport_compat(runtime)
 
         routing_set = self.app.config.get("routing_set")
-        if routing_set:
+        if routing_set and self.app.config.get("routing_enabled", True):
             routing_dir = Path(__file__).resolve().parent / "cfg" / "routing"
             preset = load_routing_set(routing_dir, routing_set)
             if preset:
@@ -1401,6 +1542,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._runtime_config = runtime
         self._current_inbound_ports = _extract_inbound_ports(runtime)
         self._last_exit_code = None
+        self._dump_runtime_config(runtime)
 
         try:
             old_size = self.log_file.stat().st_size if self.log_file.exists() else 0
@@ -1435,6 +1577,30 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         # Пост-старт (cleaner + ready-watcher) требует event loop.
         # Метод могут вызвать из to_thread → ставим задачи через loop.
         self._schedule_on_loop(self._post_start_on_loop)
+
+    def _dump_runtime_config(self, runtime: dict) -> None:
+        """Сохраняет редактированную копию runtime-конфига в logs/.
+
+        Пароль прокси заменяется на `***`, чтобы не лежать в открытом виде.
+        """
+        try:
+            redacted = copy.deepcopy(runtime)
+            for inbound in redacted.get("inbounds") or []:
+                settings = inbound.get("settings") or {}
+                accounts = settings.get("accounts")
+                if isinstance(accounts, list):
+                    for account in accounts:
+                        if isinstance(account, dict) and "password" in account:
+                            account["password"] = "***"
+                if isinstance(settings.get("password"), str):
+                    settings["password"] = "***"
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / RUNTIME_CONFIG_DUMP).write_text(
+                json.dumps(redacted, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except Exception as e:
+            logger.debug("Не удалось сохранить runtime-конфиг: %s", e)
 
     def _post_start_on_loop(self) -> None:
         """Runs on the event loop thread."""

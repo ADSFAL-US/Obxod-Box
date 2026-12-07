@@ -9,6 +9,8 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from net_utils import RECOMMENDED_XRAY_VERSION
+
 logger = logging.getLogger(__name__)
 
 VALID_MODES: tuple[str, ...] = ("tun", "proxy", "both")
@@ -53,6 +55,20 @@ DEFAULTS: dict[str, Any] = {
     "routing_set": None,
     # ── автообновления ──
     "auto_update_enabled": True,
+    # ── автозапуск и автоподключение ──
+    "autostart_enabled": False,
+    "autostart_background": True,
+    "autoconnect_enabled": False,
+    "subscription_auto_update_enabled": True,
+    "ping_on_startup": False,
+    "ping_after_subscription_update": False,
+    # ── маршрутизация: отдельный выключатель, чтобы не терять набор ──
+    "routing_enabled": True,
+    # ── версия ядра ──
+    "xray_version": RECOMMENDED_XRAY_VERSION,
+    "xray_version_explicit": False,
+    "xray_version_pending_choice": None,
+    "xray_snapshot": None,
     # ── онбординг первого запуска ──
     "onboarding_completed": False,
 }

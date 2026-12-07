@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -88,8 +89,10 @@ class LoadingWindow:
         # дёргать JS до восстановления окна, иначе UI-поток встанет намертво.
         self._js_failures = 0
 
-        # Загружаем конфигурацию и применяем значения.
-        self.app.config = Config()
+        # Конфиг создаётся в App.startup: при фоновом старте загрузочного
+        # окна нет, а конфиг нужен всем.
+        if getattr(self.app, "config", None) is None:
+            self.app.config = Config()
         self._apply_config()
 
         os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] = BG_COLOR_WEBVIEW
@@ -416,7 +419,7 @@ class LoadingWindow:
             await run_stage(
                 0, 40,
                 "Скачиваю Xray core",
-                lambda cb: download_xray(bin_dir, progress_cb=cb),
+                lambda cb: self._download_selected_core(bin_dir, cb),
             )
         except Exception as exc:  # noqa: BLE001
             self.set_status(f"Не удалось скачать Xray core: {exc}")
@@ -458,6 +461,23 @@ class LoadingWindow:
 
         self.set_status("Подготовка завершена")
         self.set_progress(95)
+
+    def _download_selected_core(self, bin_dir: Path, progress_cb) -> Path:
+        """Скачивает ядро выбранной версии (или дефолтной при первом запуске)."""
+        from net_utils import download_xray_version, xray_binary_name
+
+        selected = self.app.config.get("xray_version")
+        exe_path = bin_dir / xray_binary_name()
+        if not selected:
+            return download_xray(bin_dir, progress_cb=progress_cb)
+
+        cores_dir = bin_dir / "cores"
+        cached = download_xray_version(
+            selected, cores_dir, progress_cb=progress_cb
+        )
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cached, exe_path)
+        return exe_path
 
     async def _ensure_dotnet_stage(self) -> None:
         """Предлагает установить .NET Desktop Runtime, если его нет.

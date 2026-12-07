@@ -25,6 +25,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Контекст запуска: при elevation профиль пользователя может отличаться
+# (UAC с паролем другого админа), и тогда LOCALAPPDATA/TEMP/DOTNET_ROOT
+# указывают не туда. Без этой строки такие падения неотличимы от обычных.
+logger.info(
+    "Запуск: exe=%s cwd=%s USERPROFILE=%s LOCALAPPDATA=%s TEMP=%s "
+    "DOTNET_ROOT=%s argv=%s",
+    sys.executable,
+    os.getcwd(),
+    os.environ.get("USERPROFILE"),
+    os.environ.get("LOCALAPPDATA"),
+    os.environ.get("TEMP"),
+    os.environ.get("DOTNET_ROOT"),
+    sys.argv[1:],
+)
+
 # В silent-режиме (pythonw) stderr нет — падение нативного кода иначе не увидеть.
 try:
     _FAULT_FILE = (_LOG_DIR / "fault.log").open("a", encoding="utf-8")
@@ -46,15 +61,32 @@ dotnet_runtime.select_runtime()
 import toga  # noqa: E402
 
 import single_instance  # noqa: E402
+from config import Config  # noqa: E402
 from loading_window import LoadingWindow  # noqa: E402
 from main_window import MainWindow  # noqa: E402
-from net_utils import is_admin, relaunch_as_admin, was_elevated_attempt  # noqa: E402
+from net_utils import (  # noqa: E402
+    RECOMMENDED_XRAY_VERSION,
+    SUPPORTED_XRAY_VERSIONS,
+    XRAY_RELEASES,
+    elevation_diagnostics,
+    is_admin,
+    relaunch_as_admin,
+    was_elevated_attempt,
+)
+from platform_info import supports_system_tray  # noqa: E402
 from ui_watchdog import UIWatchdog  # noqa: E402
+
+# Сколько ждём проверку обновления при фоновом старте: при офлайне иконка
+# в трее не должна задерживаться.
+BACKGROUND_UPDATE_TIMEOUT = 5.0
 
 
 class App(toga.App):
+    def __init__(self, *args, start_in_tray: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.start_in_tray = start_in_tray
+
     def startup(self):
-        self.loading_window = LoadingWindow(self, self.on_loading_complete)
         self._main_window_ready = False
         self._finish_task = None
         self._startup_stages_task = None
@@ -63,6 +95,12 @@ class App(toga.App):
         self._watchdog = None
         self._heartbeat_task = None
         self._instance_server = None
+        self.loading_window = None
+
+        # Конфиг создаётся здесь, а не в LoadingWindow: при фоновом старте
+        # загрузочного окна нет, а конфиг нужен всем.
+        self.config = Config()
+        self._write_xray_snapshot()
 
         # Крестик на main_window в Toga = запрос выхода из app.
         # Без on_exit приложение либо гасится, либо окно ломается.
@@ -70,6 +108,121 @@ class App(toga.App):
 
         self._start_instance_server()
         self._start_watchdog()
+
+        if self.start_in_tray and self._can_start_in_tray():
+            logger.info("Фоновый старт: загрузочное окно не нужно")
+            self._start_main_window(start_hidden=True)
+        else:
+            self.loading_window = LoadingWindow(self, self.on_loading_complete)
+
+    def _write_xray_snapshot(self) -> None:
+        """Снимок версий ядра, которым собран этот клиент.
+
+        Единственный источник, по которому установщик узнаёт диапазон
+        обновляемой версии клиента.
+        """
+        try:
+            self.config.set("xray_snapshot", {
+                "recommended": RECOMMENDED_XRAY_VERSION,
+                "supported": list(SUPPORTED_XRAY_VERSIONS),
+                "releases": [list(r) for r in XRAY_RELEASES],
+            })
+            self.config.save()
+        except Exception as e:
+            logger.warning("Не удалось записать xray_snapshot: %s", e)
+
+    def _can_start_in_tray(self) -> bool:
+        """Быстрые проверки: можно ли стартовать без загрузочного окна."""
+        try:
+            if not dotnet_runtime.is_installed():
+                logger.info("Фоновый старт: .NET рантайм не установлен")
+                return False
+        except Exception as e:
+            logger.info("Фоновый старт: проверка .NET не удалась: %s", e)
+            return False
+
+        app_dir = _APP_DIR
+        from net_utils import xray_binary_name
+
+        xray_exe = app_dir / "bin" / xray_binary_name()
+        geo_dir = app_dir / "geo"
+        if not xray_exe.exists():
+            logger.info("Фоновый старт: %s отсутствует", xray_exe)
+            return False
+        for name in ("geoip.dat", "geosite.dat"):
+            if not (geo_dir / name).exists():
+                logger.info("Фоновый старт: %s отсутствует", geo_dir / name)
+                return False
+
+        try:
+            from xray_manager import probe_core_version
+
+            installed = probe_core_version(xray_exe)
+            selected = self.config.get("xray_version")
+            if not installed:
+                # Бинарь не отвечает — без загрузочного окна не разберёмся.
+                logger.info("Фоновый старт: версия ядра не определена")
+                return False
+            if selected and installed != selected:
+                logger.info(
+                    "Фоновый старт: версия ядра %s != выбранной %s",
+                    installed, selected,
+                )
+                return False
+        except Exception as e:
+            logger.info("Фоновый старт: версия ядра не определена: %s", e)
+            return False
+
+        if not self.config.get("auto_update_enabled", True):
+            return True
+
+        try:
+            import auto_update
+            from version import __version__ as app_version
+
+            result: dict = {}
+
+            def _check() -> None:
+                try:
+                    result["update"] = auto_update.check_for_update(app_version)
+                except Exception as exc:
+                    logger.debug("Фоновый старт: проверка обновления: %s", exc)
+
+            t = threading.Thread(target=_check, name="bg-update-check", daemon=True)
+            t.start()
+            t.join(timeout=BACKGROUND_UPDATE_TIMEOUT)
+            if t.is_alive():
+                logger.info("Фоновый старт: проверка обновления не уложилась в таймаут")
+                return True
+            if result.get("update"):
+                logger.info("Фоновый старт: есть обновление клиента")
+                return False
+        except Exception as e:
+            logger.info("Фоновый старт: проверка обновления не удалась: %s", e)
+        return True
+
+    def _start_main_window(self, start_hidden: bool = False) -> None:
+        try:
+            self._main_window_wrapper = MainWindow(
+                self, self.on_main_window_ready, start_hidden=start_hidden
+            )
+            self.main_window = self._main_window_wrapper.window
+            if start_hidden:
+                # Скрытое окно может не загрузить WebView2, а иконка в трее
+                # нужна сразу — ставим её, не дожидаясь on_webview_load.
+                self._main_window_wrapper._schedule_install_tray()
+        except Exception as e:
+            logger.error("Не удалось создать главное окно: %s", e, exc_info=True)
+            if self.loading_window is not None:
+                try:
+                    self.loading_window.set_status(f"Ошибка запуска: {e}")
+                except Exception as exc:
+                    logger.debug("_start_main_window: %s", exc)
+            elif start_hidden:
+                # Фоновый старт без загрузочного окна: иначе пользователь
+                # останется без единого окна и без иконки в трее.
+                logger.warning("Фоновый старт не удался — показываю загрузочное окно")
+                self.loading_window = LoadingWindow(self, self.on_loading_complete)
 
     # ------------------------------------------------------------------
     # Единственный экземпляр
@@ -185,15 +338,7 @@ class App(toga.App):
             return
 
         # Теперь создаём главное окно
-        try:
-            self._main_window_wrapper = MainWindow(self, self.on_main_window_ready)
-            self.main_window = self._main_window_wrapper.window
-        except Exception as e:
-            logger.error("Не удалось создать главное окно: %s", e, exc_info=True)
-            try:
-                loading_window.set_status(f"Ошибка запуска: {e}")
-            except Exception as exc:
-                logger.debug("_run_startup_stages: %s", exc)
+        self._start_main_window()
 
     def on_main_window_ready(self):
         if not self._main_window_ready:
@@ -201,7 +346,16 @@ class App(toga.App):
             logger.info("WebView главного окна загружен. Открываем приложение...")
             wrapper = self._main_window_wrapper
             if wrapper is not None:
-                wrapper.window.show()
+                if self.start_in_tray and supports_system_tray():
+                    # Окно уже скрыто в __init__; _hide_to_tray выставит флаги,
+                    # чтобы JS-мост не дёргал WebView2 у невидимого окна.
+                    wrapper._ui_deferred(wrapper._hide_to_tray)
+                else:
+                    if self.start_in_tray:
+                        logger.warning(
+                            "Фоновый старт: трей не поддерживается — показываю окно"
+                        )
+                    wrapper.window.show()
         if self._finish_task is None:
             self._finish_task = asyncio.create_task(self._finish_loading())
 
@@ -237,7 +391,10 @@ def _ensure_admin() -> None:
         )
         return
 
-    logger.info("Нет прав администратора — запрашиваю UAC...")
+    logger.info(
+        "Нет прав администратора — запрашиваю UAC... (%s)",
+        elevation_diagnostics(),
+    )
     if relaunch_as_admin():
         sys.exit(0)
 
@@ -281,14 +438,17 @@ def _wait_for_previous_instance() -> None:
     logger.warning("Предыдущий экземпляр (pid=%d) не завершился за 15 c", pid)
 
 
-def _handle_second_instance() -> bool:
+def _handle_second_instance(start_in_tray: bool = False) -> bool:
     """Второй запуск: развернуть уже работающее окно.
 
     True — можно продолжать запуск (мы стали единственным экземпляром,
     например после перезапуска зависшего).
     """
     if single_instance.request_restore():
-        logger.info("Приложение уже запущено — разворачиваю существующее окно")
+        if start_in_tray:
+            logger.info("Приложение уже запущено — фоновый запуск, окно не разворачиваю")
+        else:
+            logger.info("Приложение уже запущено — разворачиваю существующее окно")
         return False
 
     pid = single_instance.stale_pid()
@@ -320,13 +480,15 @@ def _handle_second_instance() -> bool:
 def main():
     _wait_for_previous_instance()
 
+    start_in_tray = "--tray" in sys.argv[1:]
+
     if not single_instance.acquire():
-        if not _handle_second_instance():
+        if not _handle_second_instance(start_in_tray):
             return None
     atexit.register(single_instance.release)
 
     _ensure_admin()
-    return App("Obxod-BOX", "org.obxod.box")
+    return App("Obxod-BOX", "org.obxod.box", start_in_tray=start_in_tray)
 
 
 if __name__ == "__main__":

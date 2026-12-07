@@ -677,36 +677,11 @@ def _restart_count() -> int:
 
 def restart_app() -> bool:
     """Перезапускает приложение с новым рантаймом."""
-    app_dir = Path(__file__).resolve().parent
-    if getattr(sys, "frozen", False):
-        args = [sys.executable, *sys.argv[1:]]
-    else:
-        args = [sys.executable, str(app_dir / "main.py"), *sys.argv[1:]]
-    args += ["--wait-pid", str(os.getpid())]
+    import app_restart
 
-    creationflags = 0
-    if sys.platform == "win32":
-        creationflags = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-
-    env = os.environ.copy()
-    env[_RESTARTS_ENV] = str(_restart_count() + 1)
-
-    try:
-        subprocess.Popen(
-            args,
-            cwd=str(app_dir),
-            close_fds=True,
-            env=env,
-            creationflags=creationflags,
-        )
-    except Exception as e:
-        logger.warning("dotnet: не удалось перезапустить: %s", e)
-        return False
-
-    logger.info("dotnet: перезапуск ради .NET Core (попытка %d)", _restart_count() + 1)
-    _exit_now()
+    os.environ[_RESTARTS_ENV] = str(_restart_count() + 1)
+    logger.info("dotnet: перезапуск ради .NET Core (попытка %d)", _restart_count())
+    return app_restart.restart_app(strip_tray=False)
 
 
 def _exit_now() -> None:

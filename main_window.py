@@ -20,11 +20,12 @@ from toga.style import Pack
 
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
-from network_watcher import NetworkEvent, NetworkState, NetworkWatcher
+from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
+from net_utils import is_admin
 from platform_info import get_platform, supports_system_tray
 from platform_tray import TrayCallbacks, create_tray
 from version import __version__ as APP_VERSION
-from xray_manager import XrayManager
+from xray_manager import RUNTIME_CONFIG_DUMP, XrayManager
 
 logger = logging.getLogger(__name__)
 
@@ -194,9 +195,10 @@ def _config_id(kind: str, raw) -> str:
 
 
 class MainWindow:
-    def __init__(self, app, on_ready=None):
+    def __init__(self, app, on_ready=None, start_hidden: bool = False):
         self.app = app
         self.on_ready = on_ready
+        self.start_hidden = start_hidden
         self._ready_notified = False
         self._web_message_handler_installed = False
         self.config = app.config
@@ -237,6 +239,13 @@ class MainWindow:
         )
         self._want_xray_running = False
         self._network_ok = True
+        self._autoconnect_pending: bool = bool(
+            self.config.get("autoconnect_enabled", False)
+        )
+        self._subscription_task: asyncio.Task | None = None
+        self._hidden_bootstrap_task: asyncio.Task | None = None
+        self._background_tasks_started: bool = False
+        self._autostart_actual: bool | None = None
 
         self._setting_validators = {
             "xray_loglevel": lambda v: v in ("debug", "info", "warning", "error", "none"),
@@ -274,6 +283,13 @@ class MainWindow:
                 and "/" not in v and "\\" not in v and ".." not in v
             ),
             "auto_update_enabled": lambda v: isinstance(v, bool),
+            "autostart_enabled": lambda v: isinstance(v, bool),
+            "autostart_background": lambda v: isinstance(v, bool),
+            "autoconnect_enabled": lambda v: isinstance(v, bool),
+            "subscription_auto_update_enabled": lambda v: isinstance(v, bool),
+            "ping_on_startup": lambda v: isinstance(v, bool),
+            "ping_after_subscription_update": lambda v: isinstance(v, bool),
+            "routing_enabled": lambda v: isinstance(v, bool),
         }
 
         window_size = (800, 600)
@@ -321,6 +337,41 @@ class MainWindow:
         )
         self._apply_native_backcolor(main_box._impl.native)
         self.window.content = main_box
+
+        if start_hidden:
+            # Скрытое окно может не прислать on_webview_load, а автоподключение
+            # и пинг при запуске должны отработать. Bootstrap идемпотентен:
+            # повторный вызов из on_webview_load ничего не сломает.
+            try:
+                self._hidden_bootstrap_task = asyncio.create_task(
+                    self._bootstrap_when_hidden()
+                )
+            except RuntimeError:
+                self._hidden_bootstrap_task = None
+
+    async def _bootstrap_when_hidden(self) -> None:
+        await asyncio.sleep(3.0)
+        if self._ready_notified:
+            return
+        logger.info("Скрытый старт: WebView не загрузился — запускаю bootstrap")
+        try:
+            self._main_loop = asyncio.get_running_loop()
+            self.xray_manager.bind_loop(self._main_loop)
+        except RuntimeError:
+            pass
+        self._ready_notified = True
+        # Окно уже скрыто (window.hide() в __init__), но флаг трея не выставлен.
+        # Без него каждый JS-пуш дёргал бы WebView2 у невидимого окна.
+        self._ui_deferred(self._hide_to_tray)
+        self._start_background_tasks()
+
+    def _start_background_tasks(self) -> None:
+        """Bootstrap и поллер статуса — ровно один раз за запуск."""
+        if self._background_tasks_started:
+            return
+        self._background_tasks_started = True
+        asyncio.create_task(self._bootstrap())
+        asyncio.create_task(self._xray_status_poller())
 
     # ------------------------------------------------------------------
     # Трей
@@ -1099,8 +1150,7 @@ class MainWindow:
         if not self._ready_notified:
             self._ready_notified = True
             self._schedule_install_tray()
-            asyncio.create_task(self._bootstrap())
-            asyncio.create_task(self._xray_status_poller())
+            self._start_background_tasks()
             if self.on_ready:
                 self.on_ready()
         else:
@@ -1184,6 +1234,22 @@ class MainWindow:
             )
         elif action == "onboarding_finish":
             self._handle_onboarding_finish(msg.get("option"))
+        elif action == "set_core_version":
+            asyncio.create_task(self._handle_set_core_version(msg.get("version")))
+        elif action == "reset_core_version":
+            asyncio.create_task(self._handle_reset_core_version())
+        elif action == "resolve_core_choice":
+            asyncio.create_task(self._handle_resolve_core_choice(msg.get("choice")))
+        elif action == "update_geofiles":
+            asyncio.create_task(self._handle_update_geofiles())
+        elif action == "restart_app":
+            asyncio.create_task(self._handle_restart_app())
+        elif action == "get_runtime_config":
+            asyncio.create_task(self._handle_get_runtime_config())
+        elif action == "get_xray_log":
+            asyncio.create_task(self._handle_get_xray_log(msg))
+        elif action == "get_xray_log_tail":
+            asyncio.create_task(self._handle_get_xray_log_tail(msg))
         else:
             logger.debug("unknown web action: %r", action)
 
@@ -1338,6 +1404,13 @@ class MainWindow:
             await self._push_state(providers, active, self._loaded_configs, selected_index)
             await self._push_settings()
             await self._push_routing_sets()
+            pending = self.config.get("xray_version_pending_choice")
+            if isinstance(pending, dict) and pending.get("current"):
+                await self._push_js_safe(
+                    "window.showCoreChoice && window.showCoreChoice("
+                    + json.dumps(pending, ensure_ascii=False)
+                    + ");"
+                )
             status, msg = await asyncio.to_thread(
                 lambda: (self.xray_manager.status, self.xray_manager.status_message)
             )
@@ -1860,6 +1933,20 @@ class MainWindow:
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
                 asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key == "routing_enabled":
+            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+            if running:
+                asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key in ("autostart_enabled", "autostart_background"):
+            await self._sync_autostart()
+        elif key == "subscription_auto_update_enabled":
+            if value:
+                self._start_subscription_auto_update()
+            else:
+                await self._stop_subscription_auto_update()
+        elif key == "autoconnect_enabled":
+            # Включили галочку — даём автоподключению шанс на ближайшем UP.
+            self._autoconnect_pending = bool(value)
         elif key == "network_watch_interval":
             self._network_watcher.interval = float(value)
             logger.info("NetworkWatcher interval → %s c", value)
@@ -1900,13 +1987,267 @@ class MainWindow:
             "proxy_username":                  self.config.get("proxy_username", "obxod"),
             "proxy_password":                  self.config.get("proxy_password", ""),
             "routing_set":                     self.config.get("routing_set"),
+            "routing_enabled":                 bool(self.config.get("routing_enabled", True)),
             "auto_update_enabled":             bool(self.config.get("auto_update_enabled", True)),
+            "autostart_enabled":               bool(self.config.get("autostart_enabled", False)),
+            "autostart_actual":                self._autostart_actual,
+            "autostart_background":            bool(self.config.get("autostart_background", True)),
+            "autoconnect_enabled":             bool(self.config.get("autoconnect_enabled", False)),
+            "subscription_auto_update_enabled": bool(
+                self.config.get("subscription_auto_update_enabled", True)
+            ),
+            "ping_on_startup":                 bool(self.config.get("ping_on_startup", False)),
+            "ping_after_subscription_update":  bool(
+                self.config.get("ping_after_subscription_update", False)
+            ),
+            "autostart_supported":             sys.platform == "win32",
         }
         if sys.platform == "win32":
             js = "window.setSettings(" + json.dumps(payload, ensure_ascii=True) + ");"
             await self._push_js_safe(js)
         else:
             self._queue_js_state("settings", payload)
+        await self._push_core_info()
+
+    # ------------------------------------------------------------------
+    # Автозапуск
+    # ------------------------------------------------------------------
+    async def _sync_autostart(self) -> None:
+        import autostart
+
+        if not self.config.get("autostart_enabled", False):
+            ok = await asyncio.to_thread(autostart.disable)
+            if not ok:
+                logger.warning("Не удалось снять автозапуск")
+            self._autostart_actual = False
+            await self._push_settings()
+            return
+        background = bool(self.config.get("autostart_background", True))
+        ok = await asyncio.to_thread(autostart.sync, background)
+        if not ok:
+            logger.warning("Не удалось включить автозапуск")
+            self.config.set("autostart_enabled", False)
+            self.config.save()
+        self._autostart_actual = await asyncio.to_thread(autostart.is_enabled)
+        await self._push_settings()
+
+    # ------------------------------------------------------------------
+    # Версия ядра
+    # ------------------------------------------------------------------
+    async def _push_core_info(self) -> None:
+        from net_utils import (
+            RECOMMENDED_XRAY_VERSION,
+            SUPPORTED_XRAY_VERSIONS,
+            XRAY_RELEASES,
+        )
+
+        installed = await asyncio.to_thread(self.xray_manager.get_core_version)
+        payload = {
+            "installed": installed,
+            "selected": self.config.get("xray_version") or RECOMMENDED_XRAY_VERSION,
+            "supported": list(SUPPORTED_XRAY_VERSIONS),
+            "recommended": RECOMMENDED_XRAY_VERSION,
+            "releases": [list(r) for r in XRAY_RELEASES],
+            "explicit": bool(self.config.get("xray_version_explicit", False)),
+        }
+        await self._push_js_safe(
+            "window.setCoreInfo && window.setCoreInfo("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+
+    async def _handle_set_core_version(self, version) -> None:
+        from net_utils import XRAY_RELEASES
+
+        if not isinstance(version, str) or not version.strip():
+            logger.warning("set_core_version: плохая версия %r", version)
+            return
+        version = version.strip()
+        known = {v for v, _ in XRAY_RELEASES}
+        if version not in known:
+            logger.warning("set_core_version: неизвестная версия %r", version)
+            return
+
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(self.xray_manager.set_core_version, version)
+            # set_core_version останавливает Xray: иначе бинарь занят и
+            # подменить его нельзя. Сбрасываем намерение, чтобы сетевой
+            # watcher не поднял ядро со старым конфигом сам.
+            self._want_xray_running = False
+            self.config.set("xray_version_explicit", True)
+            self.config.save()
+            await self._push_core_info()
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Смена версии ядра упала: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_reset_core_version(self) -> None:
+        from net_utils import RECOMMENDED_XRAY_VERSION
+
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(
+                self.xray_manager.set_core_version, RECOMMENDED_XRAY_VERSION
+            )
+            self._want_xray_running = False
+            self.config.set("xray_version_explicit", False)
+            self.config.save()
+            await self._push_core_info()
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Возврат рекомендуемой версии упал: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_resolve_core_choice(self, choice) -> None:
+        from net_utils import RECOMMENDED_XRAY_VERSION
+
+        pending = self.config.get("xray_version_pending_choice")
+        if not isinstance(pending, dict):
+            logger.info("resolve_core_choice: отложенного выбора нет")
+            return
+        current = pending.get("current")
+        recommended = pending.get("recommended") or RECOMMENDED_XRAY_VERSION
+
+        if choice == "keep" and current:
+            version = str(current)
+            explicit = True
+        else:
+            version = str(recommended)
+            explicit = False
+
+        self.config.set("xray_version", version)
+        self.config.set("xray_version_explicit", explicit)
+        self.config.set("xray_version_pending_choice", None)
+        self.config.save()
+        logger.info("Отложенный выбор версии ядра: %s (explicit=%s)", version, explicit)
+
+        try:
+            # Подмена бинаря на Windows невозможна, пока он запущен.
+            if await asyncio.to_thread(lambda: self.xray_manager.is_running):
+                await asyncio.to_thread(self.xray_manager.stop)
+                self._want_xray_running = False
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+        except Exception as e:
+            logger.error("Не удалось поставить выбранное ядро: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        await self._push_core_info()
+        await self._push_js_safe(
+            "window.showRestartRequired && window.showRestartRequired();"
+        )
+
+    async def _handle_update_geofiles(self) -> None:
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(self.xray_manager.update_geofiles)
+            # update_geofiles останавливает Xray — снимаем намерение, чтобы
+            # watcher не поднял его со старыми geo-файлами.
+            self._want_xray_running = False
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Обновление geo-файлов упало: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_restart_app(self) -> None:
+        import app_restart
+
+        logger.info("Перезапуск клиента по запросу из UI")
+        self.prepare_for_exit()
+        await asyncio.to_thread(app_restart.restart_app, True)
+
+    # ------------------------------------------------------------------
+    # Лог и активный конфиг ядра
+    # ------------------------------------------------------------------
+    _LOG_CHUNK_BYTES = 64 * 1024
+
+    def _read_log_chunk(self, before_bytes: int, limit: int) -> dict:
+        from runtime_utils import read_log_chunk
+
+        return read_log_chunk(
+            self.xray_manager.log_file, before_bytes, limit, self._LOG_CHUNK_BYTES
+        )
+
+    def _read_log_tail(self, since_size: int) -> dict:
+        from runtime_utils import read_log_tail
+
+        return read_log_tail(self.xray_manager.log_file, since_size)
+
+    def _runtime_config_payload(self) -> dict:
+        runtime = self.xray_manager.runtime_config
+        if runtime:
+            return runtime
+        path = self.xray_manager.logs_dir / RUNTIME_CONFIG_DUMP
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.debug("runtime config dump: %s", e)
+            return {}
+
+    async def _handle_get_runtime_config(self) -> None:
+        payload = await asyncio.to_thread(self._runtime_config_payload)
+        await self._push_js_safe(
+            "window.setRuntimeConfig && window.setRuntimeConfig("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+
+    async def _handle_get_xray_log(self, msg: dict) -> None:
+        try:
+            before = int(msg.get("before_bytes") or 0)
+        except (TypeError, ValueError):
+            before = 0
+        try:
+            limit = int(msg.get("limit") or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        limit = max(1, min(500, limit))
+        result = await asyncio.to_thread(self._read_log_chunk, before, limit)
+        await self._push_js_safe(
+            "window.appendXrayLog && window.appendXrayLog("
+            + json.dumps(result, ensure_ascii=False)
+            + ");"
+        )
+
+    async def _handle_get_xray_log_tail(self, msg: dict) -> None:
+        try:
+            since = int(msg.get("since_size") or 0)
+        except (TypeError, ValueError):
+            since = 0
+        result = await asyncio.to_thread(self._read_log_tail, since)
+        await self._push_js_safe(
+            "window.appendXrayLogTail && window.appendXrayLogTail("
+            + json.dumps(result, ensure_ascii=False)
+            + ");"
+        )
 
     # ------------------------------------------------------------------
     # Пресеты маршрутизации
@@ -2130,6 +2471,39 @@ class MainWindow:
                 return r
         return None
 
+    async def _try_autoconnect(self) -> bool:
+        """Одноразовое автоподключение при первом появлении сети.
+
+        True — подключение инициировано (вызывающий не должен сразу
+        перезапускать Xray: он только что стартовал).
+        """
+        if not self._autoconnect_pending:
+            return False
+        self._autoconnect_pending = False
+
+        if self._want_xray_running:
+            return False
+        running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+        if running:
+            return False
+
+        record = self._get_active_record()
+        if record is None:
+            logger.info("Автоподключение: нет активного конфига")
+            return False
+
+        if self.config.mode in ("tun", "both") and not is_admin():
+            logger.warning("Автоподключение невозможно: TUN требует прав администратора")
+            self._notify_user(
+                "Автоподключение",
+                "TUN-режим требует прав администратора — подключитесь вручную",
+            )
+            return False
+
+        logger.info("Автоподключение: подключаюсь")
+        await self._handle_toggle_connection(force_insecure=True)
+        return True
+
     # ------------------------------------------------------------------
     # Сетевые события
     # ------------------------------------------------------------------
@@ -2158,6 +2532,11 @@ class MainWindow:
             return
 
         self._network_ok = True
+
+        if event == NetworkEvent.UP and await self._try_autoconnect():
+            # Xray только что стартовал по автоподключению — перезапуск
+            # ниже был бы лишним и оборвал бы соединение.
+            return
 
         if not self.config.get("network_auto_reconnect", True):
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
@@ -2323,6 +2702,21 @@ class MainWindow:
                 asyncio.to_thread(self.xray_manager.ensure_geofiles)
             )
 
+            # Отложенный выбор версии ядра (заполнил установщик в silent-режиме)
+            # разрешаем ДО prune_core_cache, иначе можно снести версию,
+            # которую пользователь только что выбрал «оставить».
+            pending = self.config.get("xray_version_pending_choice")
+            if isinstance(pending, dict) and pending.get("current"):
+                await self._push_js_safe(
+                    "window.showCoreChoice && window.showCoreChoice("
+                    + json.dumps(pending, ensure_ascii=False)
+                    + ");"
+                )
+
+            asyncio.create_task(
+                asyncio.to_thread(self.xray_manager.prune_core_cache)
+            )
+
             providers = await asyncio.to_thread(self._list_providers)
             active = self.config.get("active_provider")
             if not active or not any(p["name"] == active for p in providers):
@@ -2362,6 +2756,31 @@ class MainWindow:
                     "NetworkWatcher запущен (interval=%ss)",
                     self._network_watcher.interval,
                 )
+
+            # NetworkWatcher не шлёт UP для уже поднятой сети — начальное
+            # состояние просто запоминается. Поэтому проверяем сами.
+            if self._autoconnect_pending:
+                state = await asyncio.to_thread(_probe_network)
+                if state.is_up:
+                    asyncio.create_task(self._try_autoconnect())
+
+            if self.config.get("ping_on_startup", False) and self._loaded_configs:
+                asyncio.create_task(self._handle_ping_all())
+
+            if self.config.get("subscription_auto_update_enabled", True):
+                self._start_subscription_auto_update()
+
+            # Галочка автозапуска не должна врать, если задачу убрали извне.
+            if sys.platform == "win32":
+                import autostart
+
+                self._autostart_actual = await asyncio.to_thread(autostart.is_enabled)
+                if self._autostart_actual != bool(
+                    self.config.get("autostart_enabled", False)
+                ):
+                    self.config.set("autostart_enabled", self._autostart_actual)
+                    self.config.save()
+                    await self._push_settings()
 
             logger.info(
                 "Bootstrap: провайдер=%r, конфигов=%d, выбран=%d, routing=%r",
@@ -2599,6 +3018,103 @@ class MainWindow:
         async with self._import_lock:
             await self._update_subscription_locked()
 
+    async def _refresh_provider(self, provider_name: str) -> list[dict]:
+        """Скачивает и перезаписывает файл провайдера. Возвращает records."""
+        provider_file = self._providers_dir() / f"{provider_name}.json"
+        if not provider_file.exists():
+            raise ValueError("Файл провайдера не найден")
+
+        try:
+            data = json.loads(provider_file.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.error("Не читается %s: %s", provider_file, e)
+            raise ValueError(str(e)) from e
+
+        url = data.get("url")
+        if not url:
+            raise ValueError("Для этого провайдера не сохранён URL подписки")
+
+        content, _headers = await self._fetch_subscription_raw(url)
+        decoded = self._decode_subscription_content(content)
+        if decoded is None:
+            raise ValueError("Не удалось декодировать тело подписки.")
+
+        xray_configs = self._parse_xray_configs(decoded)
+        share_links: list[str] = []
+        if not xray_configs:
+            share_links = self._parse_share_links(decoded)
+        if not xray_configs and not share_links:
+            raise ValueError("В подписке не найдено конфигов.")
+
+        records: list[dict] = []
+        if xray_configs:
+            for i, cfg in enumerate(xray_configs):
+                records.append({
+                    "id": _config_id("xray", cfg),
+                    "kind": "xray",
+                    "raw": cfg,
+                    "meta": self._extract_metadata_from_xray(cfg, i),
+                })
+        else:
+            for i, link in enumerate(share_links):
+                records.append({
+                    "id": _config_id("link", link),
+                    "kind": "link",
+                    "raw": link,
+                    "meta": self._extract_metadata_from_link(link, i),
+                })
+
+        data_to_save = {
+            "name": provider_name,
+            "url": url,
+            "updated_at": time.time(),
+            "configs": records,
+        }
+        provider_file.write_text(
+            json.dumps(data_to_save, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        logger.info("Провайдер %r обновлён: %d конфигов", provider_name, len(records))
+        return records
+
+    async def _apply_refreshed_provider(
+        self, provider_name: str, records: list[dict]
+    ) -> None:
+        """Применяет обновлённые records активного провайдера (5.2)."""
+        prev_id = self.config.get("active_config_id")
+        from runtime_utils import select_active_index
+
+        selected = select_active_index(records, prev_id)
+
+        new_id = records[selected]["id"] if selected >= 0 else None
+        self.config.set("active_config_id", new_id)
+        self.config.save()
+
+        self._loaded_configs = records
+        self._ping_generation += 1
+
+        providers = await asyncio.to_thread(self._list_providers)
+        await self._push_state(providers, provider_name, records, selected)
+
+        running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+        if running and selected >= 0 and new_id != prev_id:
+            record = records[selected]
+            if record["kind"] == "xray":
+                try:
+                    async with self._restart_lock:
+                        logger.info("Перезапуск Xray после обновления подписки")
+                        await self.xray_manager.restart(record["raw"])
+                except Exception as e:
+                    logger.error(
+                        "Перезапуск после обновления подписки упал: %s",
+                        e, exc_info=True,
+                    )
+            else:
+                logger.info("Обновление подписки: выбран link-конфиг, Xray не трогаю")
+
+        if self.config.get("ping_after_subscription_update", False) and records:
+            asyncio.create_task(self._handle_ping_all())
+
     async def _update_subscription_locked(self) -> None:
         provider_name = self.config.get("active_provider")
         if not provider_name:
@@ -2607,93 +3123,10 @@ class MainWindow:
             )
             return
 
-        provider_file = self._providers_dir() / f"{provider_name}.json"
-        if not provider_file.exists():
-            await self._push_js_safe(
-                "window.showImportError('Файл провайдера не найден');"
-            )
-            return
-
-        try:
-            data = json.loads(provider_file.read_text(encoding="utf-8"))
-        except Exception as e:
-            logger.error("Не читается %s: %s", provider_file, e)
-            await self._push_js_safe(
-                "window.showImportError("
-                + json.dumps(str(e), ensure_ascii=False)
-                + ");"
-            )
-            return
-
-        url = data.get("url")
-        if not url:
-            await self._push_js_safe(
-                "window.showImportError('Для этого провайдера не сохранён URL подписки');"
-            )
-            return
-
         await self._push_js_safe("window.setRefreshBusy(true);")
         try:
-            content, _headers = await self._fetch_subscription_raw(url)
-            decoded = self._decode_subscription_content(content)
-            if decoded is None:
-                raise ValueError("Не удалось декодировать тело подписки.")
-
-            xray_configs = self._parse_xray_configs(decoded)
-            share_links: list[str] = []
-            if not xray_configs:
-                share_links = self._parse_share_links(decoded)
-            if not xray_configs and not share_links:
-                raise ValueError("В подписке не найдено конфигов.")
-
-            records: list[dict] = []
-            if xray_configs:
-                for i, cfg in enumerate(xray_configs):
-                    records.append({
-                        "id": _config_id("xray", cfg),
-                        "kind": "xray",
-                        "raw": cfg,
-                        "meta": self._extract_metadata_from_xray(cfg, i),
-                    })
-            else:
-                for i, link in enumerate(share_links):
-                    records.append({
-                        "id": _config_id("link", link),
-                        "kind": "link",
-                        "raw": link,
-                        "meta": self._extract_metadata_from_link(link, i),
-                    })
-
-            data_to_save = {
-                "name": provider_name,
-                "url": url,
-                "updated_at": time.time(),
-                "configs": records,
-            }
-            provider_file.write_text(
-                json.dumps(data_to_save, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-
-            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
-            if running:
-                logger.info("Обновление подписки: останавливаю Xray")
-                await asyncio.to_thread(self.xray_manager.stop)
-                self._want_xray_running = False
-
-            self._ping_generation += 1
-            self._loaded_configs = records
-            # ID активного конфига сбрасываем — он мог исчезнуть.
-            self.config.set("active_config_id", None)
-            self.config.save()
-
-            providers = await asyncio.to_thread(self._list_providers)
-            await self._push_state(providers, provider_name, records, -1)
-            logger.info(
-                "Подписка %r обновлена: %d конфигов",
-                provider_name, len(records),
-            )
-
+            records = await self._refresh_provider(provider_name)
+            await self._apply_refreshed_provider(provider_name, records)
         except Exception as e:
             logger.error("Ошибка обновления подписки: %s", e, exc_info=True)
             await self._push_js_safe(
@@ -2703,6 +3136,68 @@ class MainWindow:
             )
         finally:
             await self._push_js_safe("window.setRefreshBusy(false);")
+
+    # ------------------------------------------------------------------
+    # Автообновление подписок
+    # ------------------------------------------------------------------
+    SUBSCRIPTION_UPDATE_INTERVAL = 3600.0
+    SUBSCRIPTION_UPDATE_FIRST_DELAY = 60.0
+
+    def _start_subscription_auto_update(self) -> None:
+        if self._subscription_task is not None and not self._subscription_task.done():
+            return
+        try:
+            self._subscription_task = asyncio.create_task(
+                self._subscription_auto_update_loop()
+            )
+            logger.info("Автообновление подписок запущено")
+        except RuntimeError:
+            self._subscription_task = None
+
+    async def _stop_subscription_auto_update(self) -> None:
+        task = self._subscription_task
+        self._subscription_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Автообновление подписок остановлено")
+
+    async def _subscription_auto_update_loop(self) -> None:
+        try:
+            await asyncio.sleep(self.SUBSCRIPTION_UPDATE_FIRST_DELAY)
+            while True:
+                await self._subscription_auto_update_once()
+                await asyncio.sleep(self.SUBSCRIPTION_UPDATE_INTERVAL)
+        except asyncio.CancelledError:
+            return
+
+    async def _subscription_auto_update_once(self) -> None:
+        if self._import_lock.locked():
+            logger.info("Автообновление подписок: импорт уже идёт — пропуск")
+            return
+        async with self._import_lock:
+            providers = await asyncio.to_thread(self._list_providers)
+            active = self.config.get("active_provider")
+            for provider in providers:
+                name = provider["name"]
+                try:
+                    records = await self._refresh_provider(name)
+                except Exception as e:
+                    logger.warning(
+                        "Автообновление подписки %r не удалось: %s", name, e
+                    )
+                    continue
+                if name == active:
+                    try:
+                        await self._apply_refreshed_provider(name, records)
+                    except Exception as e:
+                        logger.error(
+                            "Применение обновлённой подписки %r упало: %s",
+                            name, e, exc_info=True,
+                        )
 
     # ------------------------------------------------------------------
     # Парсинг

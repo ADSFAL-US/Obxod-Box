@@ -27,6 +27,14 @@ class InstallMode(Enum):
     CLI = "cli"
 
 
+class CoreVersionDecision(Enum):
+    """Итог resolve_core_version()."""
+    UNCHANGED = "unchanged"
+    UPDATED = "updated"
+    NEEDS_PROMPT = "needs_prompt"
+    PENDING = "pending"
+
+
 @dataclass
 class InstallConfig:
     """Configuration for installation."""
@@ -38,6 +46,7 @@ class InstallConfig:
     mode: InstallMode = InstallMode.GUI
     silent: bool = False
     runtime_source: Optional[Path] = None
+    core_choice: Optional[str] = None
 
 
 class InstallerError(Exception):
@@ -70,6 +79,8 @@ class ObxodBoxInstaller:
         self.temp_dir: Optional[Path] = None
         self.payload_path: Optional[Path] = None
         self.last_error: str = ""
+        self.core_prompt: Optional[Dict[str, str]] = None
+        self._keep_payload: bool = False
 
     def _report_progress(self, percent: int, message: str):
         """Report progress to callback if available."""
@@ -97,6 +108,10 @@ class ObxodBoxInstaller:
             # Payload already extracted by SFX module
             self.temp_dir = payload_path
             logger.info(f"Using already extracted payload: {self.temp_dir}")
+        elif self.temp_dir is not None and self.temp_dir.exists():
+            # Повторный запуск после ответа на вопрос о версии ядра:
+            # payload уже распакован, второй раз не трогаем.
+            logger.info(f"Reusing extracted payload: {self.temp_dir}")
         else:
             # Create temp directory for extraction
             self.temp_dir = Path(tempfile.mkdtemp(prefix="obxod-box-install-"))
@@ -267,6 +282,129 @@ class ObxodBoxInstaller:
             logger.info("Removed %s: %s", reason, target)
         except OSError as exc:
             logger.warning("Cannot remove %s: %s", target, exc)
+
+    def _read_client_config(self) -> Dict[str, Any]:
+        config_path = self.install_path / self.CONFIG_RELATIVE_PATH
+        if not config_path.exists():
+            return {}
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("Cannot read client config %s: %s", config_path, exc)
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def _write_client_config(self, data: Dict[str, Any]) -> bool:
+        config_path = self.install_path / self.CONFIG_RELATIVE_PATH
+        try:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            return True
+        except OSError as exc:
+            logger.error("Cannot write client config %s: %s", config_path, exc)
+            return False
+
+    def _load_payload_versions(self) -> Optional[Dict[str, Any]]:
+        """Читает снимок версий из payload (net_utils.py новой сборки)."""
+        if self.temp_dir is None:
+            return None
+        net_utils_path = self.temp_dir / "net_utils.py"
+        if not net_utils_path.exists():
+            logger.warning("Payload has no net_utils.py — core version untouched")
+            return None
+        try:
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location(
+                "_obxod_payload_net_utils", net_utils_path
+            )
+            if spec is None or spec.loader is None:
+                return None
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return {
+                "recommended": module.RECOMMENDED_XRAY_VERSION,
+                "supported": tuple(module.SUPPORTED_XRAY_VERSIONS),
+                "releases": tuple(module.XRAY_RELEASES),
+            }
+        except Exception as exc:
+            logger.warning("Cannot load payload net_utils.py: %s", exc)
+            return None
+
+    def resolve_core_version(self) -> CoreVersionDecision:
+        """Решает судьбу выбранной версии ядра при обновлении клиента.
+
+        Вызывается после extract_payload и check_existing_installation, но до
+        install_files: файлы ещё не тронуты, при отмене установка прерывается
+        чисто.
+        """
+        config_path = self.install_path / self.CONFIG_RELATIVE_PATH
+        if not config_path.exists():
+            logger.info("Fresh installation — core version untouched")
+            return CoreVersionDecision.UNCHANGED
+
+        new = self._load_payload_versions()
+        if new is None:
+            return CoreVersionDecision.UNCHANGED
+
+        old = self._read_client_config()
+        old_ver = old.get("xray_version")
+        old_snap = old.get("xray_snapshot") or {}
+        old_supp = old_snap.get("supported") or []
+        new_rec = new["recommended"]
+
+        if not old_ver:
+            old["xray_version"] = new_rec
+            old["xray_version_explicit"] = False
+            self._write_client_config(old)
+            logger.info("Core version was unset — set to %s", new_rec)
+            return CoreVersionDecision.UPDATED
+
+        if old_ver == new_rec:
+            logger.info("Core version %s already recommended", old_ver)
+            return CoreVersionDecision.UNCHANGED
+
+        if old_ver in old_supp:
+            old["xray_version"] = new_rec
+            old["xray_version_explicit"] = False
+            self._write_client_config(old)
+            logger.info("Core version silently updated: %s → %s", old_ver, new_rec)
+            return CoreVersionDecision.UPDATED
+
+        # Вне диапазона обновляемой версии клиента — нужен вопрос.
+        if self.config.core_choice == "update":
+            old["xray_version"] = new_rec
+            old["xray_version_explicit"] = False
+            old["xray_version_pending_choice"] = None
+            self._write_client_config(old)
+            logger.info("Core version updated by user choice: %s → %s", old_ver, new_rec)
+            return CoreVersionDecision.UPDATED
+
+        if self.config.core_choice == "keep":
+            old["xray_version"] = old_ver
+            old["xray_version_explicit"] = True
+            old["xray_version_pending_choice"] = None
+            self._write_client_config(old)
+            logger.info("Core version kept by user choice: %s", old_ver)
+            return CoreVersionDecision.UPDATED
+
+        if self.config.silent:
+            old["xray_version_pending_choice"] = {
+                "current": old_ver,
+                "recommended": new_rec,
+            }
+            self._write_client_config(old)
+            logger.info(
+                "Core version choice deferred to client: %s vs %s", old_ver, new_rec
+            )
+            return CoreVersionDecision.PENDING
+
+        self.core_prompt = {"current": old_ver, "recommended": new_rec}
+        logger.info("Core version prompt required: %s vs %s", old_ver, new_rec)
+        return CoreVersionDecision.NEEDS_PROMPT
 
     def disable_auto_update(self) -> bool:
         """Выключает автообновление в конфиге установленного клиента.
@@ -575,7 +713,12 @@ $shortcut.Save()
             logger.warning(f"start.bat not found at {start_bat}, cannot launch application")
             return
         try:
-            subprocess.Popen([str(start_bat)], cwd=str(self.install_path))
+            # CreateProcess не умеет запускать .bat напрямую — нужен cmd.exe.
+            comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+            subprocess.Popen(
+                [comspec, "/c", f'""{start_bat}""'],
+                cwd=str(self.install_path),
+            )
             logger.info("Application launched")
         except Exception as e:
             logger.warning(f"Failed to launch application: {e}")
@@ -591,6 +734,8 @@ $shortcut.Save()
 
     def cleanup(self):
         """Clean up temporary files."""
+        if getattr(self, "_keep_payload", False):
+            return
         if self.temp_dir and self.temp_dir.exists():
             try:
                 shutil.rmtree(self.temp_dir)
@@ -612,10 +757,14 @@ $shortcut.Save()
             self._report_progress(96, "Failed to disable auto-update")
         return restored
 
-    def install(self, payload_path: Path) -> bool:
+    def install(self, payload_path: Path, core_choice: Optional[str] = None) -> bool:
         """Main installation routine."""
         backup_dir = None
         self.last_error = ""
+        self.core_prompt = None
+        self._keep_payload = False
+        if core_choice is not None:
+            self.config.core_choice = core_choice
         install_touched = False
         try:
             self._report_progress(5, "Starting installation...")
@@ -632,6 +781,20 @@ $shortcut.Save()
                     raise InstallerError("Failed to create backup, update aborted")
             else:
                 self._report_progress(20, "Fresh installation...")
+
+            # Решение о версии ядра принимает установщик: у него есть и
+            # старый снимок (cfg/app-config.json), и новый (payload).
+            decision = self.resolve_core_version()
+            if decision is CoreVersionDecision.NEEDS_PROMPT:
+                self.last_error = "needs_core_prompt"
+                # Payload нужен для повторного запуска после ответа
+                # пользователя — не удаляем временный каталог.
+                self._keep_payload = True
+                # Бэкап уже создан, но файлы не тронуты: если пользователь
+                # закроет установщик, каталог .backup не должен остаться.
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                return False
 
             # Install files
             install_touched = True

@@ -919,6 +919,30 @@
   }
   .settings-tab:hover { background: #303030; color: #ddd; }
   .settings-tab.active { background: #3a3a3a; color: #fff; font-weight: 600; }
+  .settings-tab.normal { color: #ddd; }
+  .settings-tab.advanced { color: #999; }
+  .settings-tab.advanced:hover { background: #2a2a2a; }
+  .settings-rail-sep { height: 1px; background: #3a3a3a; margin: 8px 6px; }
+  .settings-rail-spacer { flex: 1; }
+  .settings-tab.about { border-top: 1px solid #3a3a3a; margin-top: 8px; }
+
+  .core-pre {
+    max-height: 320px;
+    overflow: auto;
+    background: #1e1e1e;
+    border: 1px solid #3a3a3a;
+    border-radius: 8px;
+    padding: 10px;
+    margin: 8px 0 0;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #ccc;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .settings-hint.warn { color: #e0b341; }
+  .settings-hint.error { color: #e05a5a; }
   .settings-tab.active::before {
     content: '';
     position: absolute;
@@ -1100,6 +1124,17 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="coreChoiceModal">
+    <div class="modal-content">
+      <h3>Обновление ядра</h3>
+      <div class="diag-summary" id="coreChoiceText"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="coreChoiceKeep" onclick="resolveCoreChoice('keep')">Оставить</button>
+        <button class="btn-submit" id="coreChoiceUpdate" onclick="resolveCoreChoice('update')">Обновить</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toggle-wrapper">
       <div class="toggle-track">
         <div class="toggle-segment" data-mode="tun">TUN</div>
@@ -1191,57 +1226,92 @@
         <div class="settings-back" onclick="closeFullSettings()">
           <span class="chev">←</span><span>Назад</span>
         </div>
-        <div class="settings-tab active" data-tab="xray">Xray</div>
-        <div class="settings-tab" data-tab="routing">Маршрутизация</div>
-        <div class="settings-tab" data-tab="network">Сеть</div>
-        <div class="settings-tab" data-tab="proxy">Прокси</div>
-        <div class="settings-tab" data-tab="ping">Пинг</div>
-        <div class="settings-tab" data-tab="updates">Обновления</div>
-        <div class="settings-tab" data-tab="about">О приложении</div>
+        <div class="settings-tab normal active" data-tab="client">Клиент</div>
+        <div class="settings-tab normal" data-tab="routing">Маршрутизация</div>
+        <div class="settings-rail-sep"></div>
+        <div class="settings-tab advanced" data-tab="proxy">Прокси</div>
+        <div class="settings-tab advanced" data-tab="ping">Пинг</div>
+        <div class="settings-tab advanced" data-tab="core">Ядро</div>
+        <div class="settings-rail-spacer"></div>
+        <div class="settings-tab about" data-tab="about">О приложении</div>
       </div>
 
       <div class="settings-content" id="settingsContent">
 
-        <div class="settings-page active" data-page="xray">
-          <h3>Xray</h3>
-          <div class="settings-section">
-            <div class="settings-item">
-              <label for="setLoglevel">Уровень логирования</label>
-              <select id="setLoglevel">
-                <option value="debug">debug</option>
-                <option value="info">info</option>
-                <option value="warning">warning</option>
-                <option value="error">error</option>
-                <option value="none">none</option>
-              </select>
-            </div>
+        <div class="settings-page active" data-page="client">
+          <h3>Клиент</h3>
 
+          <div class="settings-section">
+            <div class="settings-section-title">Обновления</div>
             <div class="settings-item">
-              <label for="setLogRotate">Хранить лог (мин)</label>
-              <input type="number" id="setLogRotate" min="1" max="1440" step="1">
+              <label for="setAutoUpdate">Включить авто обновления</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutoUpdate">
+                <span></span>
+              </label>
             </div>
           </div>
-        </div>
 
-        <div class="settings-page" data-page="routing">
-          <h3>Маршрутизация</h3>
-          <div class="settings-section">
+          <div class="settings-section" id="autostartSection">
+            <div class="settings-section-title">Автозапуск</div>
             <div class="settings-item">
-              <label for="setRoutingSet">Набор правил</label>
-              <select id="setRoutingSet">
-                <option value="">Без маршрутизации</option>
-              </select>
+              <label for="setAutostart">Запускать при входе в систему</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutostart">
+                <span></span>
+              </label>
             </div>
-
-            <div class="settings-hint" id="routingSetHint">
-              Выберите набор правил, чтобы направлять трафик по гео-признакам.
+            <div class="settings-item" id="autostartBackgroundItem">
+              <label for="setAutostartBackground">Запускать сразу в трей</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutostartBackground">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item" id="autoconnectItem">
+              <label for="setAutoconnect">Подключаться при появлении сети</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutoconnect">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-hint" id="autostartHint">
+              Автозапуск ставится задачей планировщика с правами администратора,
+              чтобы TUN поднимался без запроса UAC при каждом входе.
             </div>
           </div>
-        </div>
 
-        <div class="settings-page" data-page="network">
-          <h3>Сеть</h3>
           <div class="settings-section">
+            <div class="settings-section-title">Подписки</div>
+            <div class="settings-item">
+              <label for="setSubscriptionAutoUpdate">Обновлять подписки раз в час</label>
+              <label class="switch">
+                <input type="checkbox" id="setSubscriptionAutoUpdate">
+                <span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Пинг</div>
+            <div class="settings-item">
+              <label for="setPingOnStartup">Пинговать конфиги при запуске</label>
+              <label class="switch">
+                <input type="checkbox" id="setPingOnStartup">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item">
+              <label for="setPingAfterUpdate">Пинговать после обновления подписки</label>
+              <label class="switch">
+                <input type="checkbox" id="setPingAfterUpdate">
+                <span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Сеть</div>
             <div class="settings-item">
               <label for="setNetWatch">Следить за состоянием сети</label>
               <label class="switch">
@@ -1269,6 +1339,30 @@
                 <input type="checkbox" id="setRestartIface">
                 <span></span>
               </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="routing">
+          <h3>Маршрутизация</h3>
+          <div class="settings-section">
+            <div class="settings-item">
+              <label for="setRoutingEnabled">Применять набор правил</label>
+              <label class="switch">
+                <input type="checkbox" id="setRoutingEnabled">
+                <span></span>
+              </label>
+            </div>
+
+            <div class="settings-item">
+              <label for="setRoutingSet">Набор правил</label>
+              <select id="setRoutingSet">
+                <option value="">Без маршрутизации</option>
+              </select>
+            </div>
+
+            <div class="settings-hint" id="routingSetHint">
+              Выберите набор правил, чтобы направлять трафик по гео-признакам.
             </div>
           </div>
         </div>
@@ -1404,15 +1498,47 @@
           </div>
         </div>
 
-        <div class="settings-page" data-page="updates">
-          <h3>Обновления</h3>
+        <div class="settings-page" data-page="core">
+          <h3>Ядро</h3>
           <div class="settings-section">
             <div class="settings-item">
-              <label for="setAutoUpdate">Включить авто обновления</label>
-              <label class="switch">
-                <input type="checkbox" id="setAutoUpdate">
-                <span></span>
-              </label>
+              <label for="setLoglevel">Уровень логирования</label>
+              <select id="setLoglevel">
+                <option value="debug">debug</option>
+                <option value="info">info</option>
+                <option value="warning">warning</option>
+                <option value="error">error</option>
+                <option value="none">none</option>
+              </select>
+            </div>
+
+            <div class="settings-item">
+              <label for="setLogRotate">Хранить лог (мин)</label>
+              <input type="number" id="setLogRotate" min="1" max="1440" step="1">
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Диагностика</div>
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel"
+                      onclick="showRuntimeConfig()">Показать активный конфиг</button>
+              <button type="button" class="btn-cancel"
+                      onclick="toggleXrayLog()">Открыть лог</button>
+            </div>
+            <div id="runtimeConfigPanel" style="display:none">
+              <div class="settings-actions">
+                <button type="button" class="btn-cancel"
+                        onclick="copyRuntimeConfig()">Скопировать</button>
+              </div>
+              <pre id="runtimeConfigPre" class="core-pre"></pre>
+            </div>
+            <div id="xrayLogPanel" style="display:none">
+              <div class="settings-actions">
+                <button type="button" class="btn-cancel"
+                        onclick="loadMoreXrayLog()">Загрузить ещё</button>
+              </div>
+              <pre id="xrayLogPre" class="core-pre"></pre>
             </div>
           </div>
         </div>
@@ -1421,8 +1547,41 @@
           <h3>О приложении</h3>
           <div class="settings-section">
             <div class="settings-item">
-              <label>Версия</label>
+              <label>Версия клиента</label>
               <span class="settings-value" id="appVersion">__APP_VERSION__</span>
+            </div>
+            <div class="settings-item">
+              <label>Версия ядра</label>
+              <span class="settings-value" id="coreInstalled">—</span>
+            </div>
+            <div class="settings-item">
+              <label for="setCoreVersion">Выбранная версия ядра</label>
+              <select id="setCoreVersion"></select>
+            </div>
+            <div class="settings-hint" id="coreWarning"></div>
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel" id="coreResetBtn"
+                      style="display:none" onclick="resetCoreVersion()">
+                Вернуть рекомендуемую
+              </button>
+              <button type="button" class="btn-cancel"
+                      onclick="updateGeofiles()">Обновить geo-файлы</button>
+            </div>
+            <div class="settings-hint" id="coreBusyHint" style="display:none">
+              Устанавливаю ядро...
+            </div>
+            <div class="settings-hint" id="coreErrorHint" style="display:none"></div>
+          </div>
+
+          <div class="settings-section" id="restartRequiredBlock" style="display:none">
+            <div class="settings-section-title">Требуется перезапуск</div>
+            <div class="settings-hint">
+              Изменения ядра и geo-файлов применятся после перезапуска клиента.
+            </div>
+            <div class="settings-actions">
+              <button type="button" class="btn-submit" onclick="restartApp()">
+                Перезапустить
+              </button>
             </div>
           </div>
         </div>
@@ -2322,6 +2481,13 @@
       network_auto_reconnect:         [['setAutoReconnect', 'checked']],
       network_restart_on_iface_change:[['setRestartIface', 'checked']],
       auto_update_enabled:            [['qAutoUpdate', 'checked'], ['setAutoUpdate', 'checked']],
+      autostart_enabled:              [['setAutostart', 'checked']],
+      autostart_background:           [['setAutostartBackground', 'checked']],
+      autoconnect_enabled:            [['setAutoconnect', 'checked']],
+      subscription_auto_update_enabled: [['setSubscriptionAutoUpdate', 'checked']],
+      ping_on_startup:                [['setPingOnStartup', 'checked']],
+      ping_after_subscription_update: [['setPingAfterUpdate', 'checked']],
+      routing_enabled:                [['setRoutingEnabled', 'checked']],
       ping_url:                       [['setPingUrl', 'url']],
       ping_timeout:                   [['setPingTimeout', 'int']],
       ping_concurrency:               [['setPingConcurrency', 'int']],
@@ -2377,6 +2543,12 @@
             if (key === 'proxy_listen' || key === 'proxy_auth_enabled') {
               updateProxyHint();
             }
+            if (key === 'autostart_enabled' || key === 'autostart_background') {
+              updateAutostartVisibility();
+            }
+            if (key === 'routing_enabled') {
+              updateRoutingEnabledState();
+            }
             if (key.startsWith('ping_')) {
               renderList();
               updateActivePing();
@@ -2400,8 +2572,22 @@
       });
     })();
 
-    function updateRoutingHint() {
-      const el = document.getElementById('setRoutingSet');
+    function updateAutostartVisibility() {
+      const enabled = document.getElementById('setAutostart');
+      const on = !!(enabled && enabled.checked);
+      ['autostartBackgroundItem', 'autoconnectItem'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = on ? '' : 'none';
+      });
+    }
+
+    function updateRoutingEnabledState() {
+      const toggle = document.getElementById('setRoutingEnabled');
+      const select = document.getElementById('setRoutingSet');
+      if (select) select.disabled = !(toggle && toggle.checked);
+    }
+
+    function updateRoutingHint() {      const el = document.getElementById('setRoutingSet');
       if (!el) return;
       const opt = el.options[el.selectedIndex];
       let text;
@@ -2517,7 +2703,21 @@
       applySettingValue('proxy_auth_enabled',              cfg.proxy_auth_enabled !== false);
       applySettingValue('proxy_username',                  cfg.proxy_username || 'obxod');
       applySettingValue('proxy_password',                  cfg.proxy_password || '');
+      applySettingValue('autostart_enabled',               cfg.autostart_enabled === true);
+      applySettingValue('autostart_background',            cfg.autostart_background !== false);
+      applySettingValue('autoconnect_enabled',             cfg.autoconnect_enabled === true);
+      applySettingValue('subscription_auto_update_enabled', cfg.subscription_auto_update_enabled !== false);
+      applySettingValue('ping_on_startup',                 cfg.ping_on_startup === true);
+      applySettingValue('ping_after_subscription_update',  cfg.ping_after_subscription_update === true);
+      applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
       updateProxyHint();
+      updateAutostartVisibility();
+      updateRoutingEnabledState();
+
+      const autostartSection = document.getElementById('autostartSection');
+      if (autostartSection) {
+        autostartSection.style.display = cfg.autostart_supported === false ? 'none' : '';
+      }
 
       const rs = document.getElementById('setRoutingSet');
       if (rs && rs.options.length > 0) {
@@ -2531,6 +2731,211 @@
 
     renderProviderCard();
     renderConfigCard();
+
+    // ── Ядро: версия, лог, активный конфиг ──────────────────────────
+    let coreInfo = null;
+    let xrayLogOffset = 0;
+    let xrayLogSize = 0;
+    let xrayLogTimer = null;
+
+    window.setCoreInfo = function(info) {
+      if (!info || typeof info !== 'object') return;
+      coreInfo = info;
+      const installed = document.getElementById('coreInstalled');
+      if (installed) installed.textContent = info.installed || '—';
+
+      const select = document.getElementById('setCoreVersion');
+      if (select) {
+        select.innerHTML = '';
+        const supported = new Set(info.supported || []);
+        const releases = info.releases || [];
+        const known = new Set(releases.map(r => r[0]));
+
+        if (info.selected && !known.has(info.selected)) {
+          const o = document.createElement('option');
+          o.value = info.selected;
+          o.textContent = info.selected + ' (нет в списке)';
+          select.appendChild(o);
+        }
+
+        const groups = [
+          ['Поддерживаемые', releases.filter(r => supported.has(r[0]))],
+          ['Другие (в т.ч. беты)', releases.filter(r => !supported.has(r[0]))],
+        ];
+        groups.forEach(([label, items]) => {
+          if (!items.length) return;
+          const g = document.createElement('optgroup');
+          g.label = label;
+          items.forEach(([version, prerelease]) => {
+            const o = document.createElement('option');
+            o.value = version;
+            o.textContent = version + (prerelease ? ' (beta)' : '');
+            g.appendChild(o);
+          });
+          select.appendChild(g);
+        });
+        select.value = info.selected || '';
+      }
+
+      const warning = document.getElementById('coreWarning');
+      if (warning) {
+        const selected = info.selected;
+        const supported = new Set(info.supported || []);
+        const releases = new Map((info.releases || []).map(r => [r[0], r[1]]));
+        let text = '';
+        let cls = '';
+        if (selected && selected !== info.recommended) {
+          if (supported.has(selected)) {
+            text = 'Версия не рекомендована, но поддерживается.';
+            cls = 'warn';
+          } else {
+            text = 'Версия вне поддерживаемого диапазона. Возможны сбои и несовместимость конфигов.';
+            cls = 'error';
+            if (releases.get(selected)) text += ' Это предварительная сборка.';
+          }
+        }
+        warning.textContent = text;
+        warning.className = 'settings-hint' + (cls ? ' ' + cls : '');
+      }
+
+      const resetBtn = document.getElementById('coreResetBtn');
+      if (resetBtn) resetBtn.style.display = info.explicit ? '' : 'none';
+    };
+
+    window.setCoreBusy = function(busy) {
+      const hint = document.getElementById('coreBusyHint');
+      if (hint) hint.style.display = busy ? '' : 'none';
+      const select = document.getElementById('setCoreVersion');
+      if (select) select.disabled = !!busy;
+    };
+
+    window.showCoreError = function(message) {
+      const hint = document.getElementById('coreErrorHint');
+      if (hint) {
+        hint.textContent = message || 'Ошибка';
+        hint.style.display = '';
+      }
+    };
+
+    window.showRestartRequired = function() {
+      const block = document.getElementById('restartRequiredBlock');
+      if (block) block.style.display = '';
+    };
+
+    function applyCoreVersion(version) {
+      if (!version) return;
+      sendToPython({ action: "set_core_version", version: version });
+    }
+
+    function resetCoreVersion() {
+      sendToPython({ action: "reset_core_version" });
+    }
+
+    function updateGeofiles() {
+      sendToPython({ action: "update_geofiles" });
+    }
+
+    function restartApp() {
+      sendToPython({ action: "restart_app" });
+    }
+
+    (function bindCoreSelect() {
+      const select = document.getElementById('setCoreVersion');
+      if (!select) return;
+      select.addEventListener('change', () => applyCoreVersion(select.value));
+    })();
+
+    window.showCoreChoice = function(pending) {
+      if (!pending || !pending.current) return;
+      const text = document.getElementById('coreChoiceText');
+      if (text) {
+        text.textContent =
+          'Сейчас выбрана версия ядра ' + pending.current + ', она не входит в ' +
+          'поддерживаемый диапазон этой версии клиента. Новая рекомендуемая ' +
+          'версия: ' + pending.recommended + '. Обновить ядро?';
+      }
+      const keep = document.getElementById('coreChoiceKeep');
+      if (keep) keep.textContent = 'Оставить ' + pending.current;
+      const update = document.getElementById('coreChoiceUpdate');
+      if (update) update.textContent = 'Обновить до ' + pending.recommended;
+      const modal = document.getElementById('coreChoiceModal');
+      if (modal) modal.style.display = 'flex';
+    };
+
+    function resolveCoreChoice(choice) {
+      const modal = document.getElementById('coreChoiceModal');
+      if (modal) modal.style.display = 'none';
+      sendToPython({ action: "resolve_core_choice", choice: choice });
+    }
+
+    window.setRuntimeConfig = function(config) {
+      const panel = document.getElementById('runtimeConfigPanel');
+      const pre = document.getElementById('runtimeConfigPre');
+      if (pre) pre.textContent = JSON.stringify(config || {}, null, 2);
+      if (panel) panel.style.display = '';
+    };
+
+    function showRuntimeConfig() {
+      sendToPython({ action: "get_runtime_config" });
+    }
+
+    function copyRuntimeConfig() {
+      const pre = document.getElementById('runtimeConfigPre');
+      if (!pre) return;
+      const text = pre.textContent || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    }
+
+    window.appendXrayLog = function(result) {
+      const pre = document.getElementById('xrayLogPre');
+      if (!pre || !result) return;
+      const lines = result.lines || [];
+      pre.textContent = lines.join('\n') + (lines.length ? '\n' : '') + pre.textContent;
+      xrayLogOffset = result.start_offset || 0;
+      xrayLogSize = result.size || 0;
+    };
+
+    window.appendXrayLogTail = function(result) {
+      const pre = document.getElementById('xrayLogPre');
+      if (!pre || !result) return;
+      if (result.reset) {
+        pre.textContent = '';
+        xrayLogOffset = 0;
+      }
+      const lines = result.lines || [];
+      if (lines.length) {
+        pre.textContent += lines.join('\n') + '\n';
+        pre.scrollTop = pre.scrollHeight;
+      }
+      xrayLogSize = result.size || 0;
+    };
+
+    function loadMoreXrayLog() {
+      sendToPython({ action: "get_xray_log", before_bytes: xrayLogOffset, limit: 200 });
+    }
+
+    function toggleXrayLog() {
+      const panel = document.getElementById('xrayLogPanel');
+      if (!panel) return;
+      const opening = panel.style.display === 'none';
+      panel.style.display = opening ? '' : 'none';
+      if (opening) {
+        const pre = document.getElementById('xrayLogPre');
+        if (pre) pre.textContent = '';
+        xrayLogOffset = 0;
+        xrayLogSize = 0;
+        sendToPython({ action: "get_xray_log", before_bytes: 0, limit: 200 });
+        if (xrayLogTimer) clearInterval(xrayLogTimer);
+        xrayLogTimer = setInterval(() => {
+          sendToPython({ action: "get_xray_log_tail", since_size: xrayLogSize });
+        }, 2000);
+      } else if (xrayLogTimer) {
+        clearInterval(xrayLogTimer);
+        xrayLogTimer = null;
+      }
+    }
   </script>
 </body>
 </html>

@@ -254,6 +254,39 @@ class InstallerGUI:
         try:
             # Используем путь, который передан из install.bat
             success = self.installer.install(self.payload_path)
+            if not success and self.installer.last_error == "needs_core_prompt":
+                self.root.after(0, self._ask_core_choice)
+                return
+            error_msg = "" if success else (self.installer.last_error or "")
+            self.installation_complete(success, error_msg)
+        except Exception as e:
+            self.installation_complete(False, str(e))
+
+    def _ask_core_choice(self):
+        """Диалог о версии ядра — только в UI-потоке (tkinter не потокобезопасен)."""
+        prompt = self.installer.core_prompt or {}
+        current = prompt.get("current", "?")
+        recommended = prompt.get("recommended", "?")
+        update = messagebox.askyesno(
+            "Обновление ядра",
+            f"Сейчас выбрана версия ядра {current}, она не входит в "
+            f"поддерживаемый диапазон этой версии клиента.\n"
+            f"Новая рекомендуемая версия: {recommended}.\n\n"
+            f"Обновить ядро до рекомендуемой версии?",
+        )
+        choice = "update" if update else "keep"
+        self.install_btn.config(state=tk.DISABLED, text="Installing...")
+        self.cancel_btn.config(state=tk.DISABLED)
+        self.install_thread = threading.Thread(
+            target=self._run_installation_with_choice,
+            args=(choice,),
+            daemon=True,
+        )
+        self.install_thread.start()
+
+    def _run_installation_with_choice(self, choice: str):
+        try:
+            success = self.installer.install(self.payload_path, core_choice=choice)
             error_msg = "" if success else (self.installer.last_error or "")
             self.installation_complete(success, error_msg)
         except Exception as e:
@@ -305,6 +338,7 @@ def run_silent_installer(payload_path: Path, install_dir: Optional[str] = None,
         mode=InstallMode.GUI,
         silent=True,
         runtime_source=Path(runtime_source) if runtime_source else None,
+        core_choice=None,
     )
     installer = ObxodBoxInstaller(config)
     try:

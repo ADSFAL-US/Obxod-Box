@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import sys
 import threading
 import time
@@ -18,11 +19,19 @@ from toga.colors import rgb
 from toga.handlers import WeakrefCallable
 from toga.style import Pack
 
+import app_paths
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
 from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
 from net_utils import is_admin
-from platform_info import get_platform, supports_system_tray
+from platform_info import (
+    get_platform,
+    is_mobile,
+    supports_autostart,
+    supports_core_switch,
+    supports_system_tray,
+    supports_tun,
+)
 from platform_tray import TrayCallbacks, create_tray
 from version import __version__ as APP_VERSION
 from xray_manager import RUNTIME_CONFIG_DUMP, XrayManager
@@ -150,7 +159,7 @@ def _load_ui_html() -> str:
     if _UI_HTML_CACHE is not None:
         return _UI_HTML_CACHE
 
-    assets_dir = Path(__file__).resolve().parent / "assets"
+    assets_dir = app_paths.assets_dir()
     path = assets_dir / "main_ui.html"
     try:
         html = path.read_text(encoding="utf-8")
@@ -195,10 +204,19 @@ def _config_id(kind: str, raw) -> str:
 
 
 class MainWindow:
-    def __init__(self, app, on_ready=None, start_hidden: bool = False):
+    def __init__(self, app, on_ready=None, start_hidden: bool = False,
+                 show_loading: bool = False):
         self.app = app
         self.on_ready = on_ready
         self.start_hidden = start_hidden
+        # Android: единственное окно сначала показывает загрузочный экран,
+        # затем подменяет содержимое основным UI (второе окно невозможно).
+        # На мобильных первый кадр рисует нативный splash, поэтому
+        # загрузочный экран показываем только после ответа WebView.
+        self._mobile_splash_phase = bool(show_loading) and is_mobile()
+        self._loading_phase = bool(show_loading) and not is_mobile()
+        self._pending_main_ui = False
+        self._core_error: str | None = None
         self._ready_notified = False
         self._web_message_handler_installed = False
         self.config = app.config
@@ -329,7 +347,24 @@ class MainWindow:
             on_webview_load=self._on_webview_load,
             on_navigation_starting=self._on_navigation_starting,
         )
-        self.webview.set_content("about:blank", self._render_html())
+        if self._loading_phase:
+            from loading_window import build_loading_html
+
+            self.webview.set_content(
+                "about:blank", build_loading_html(app_paths.assets_dir())
+            )
+        elif self._mobile_splash_phase:
+            # Нативный splash уже на экране. Держим WebView пустым того же
+            # цвета, чтобы не было вспышки, пока страница просыпается.
+            self.webview.set_content(
+                "about:blank",
+                "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<style>html,body{margin:0;height:100%;background:#2d2d2d}</style>"
+                "</head><body></body></html>",
+            )
+        else:
+            self.webview.set_content("about:blank", self._render_html())
 
         main_box = toga.Box(
             children=[self.webview],
@@ -337,6 +372,7 @@ class MainWindow:
         )
         self._apply_native_backcolor(main_box._impl.native)
         self.window.content = main_box
+        self._configure_mobile_webview()
 
         if start_hidden:
             # Скрытое окно может не прислать on_webview_load, а автоподключение
@@ -348,6 +384,55 @@ class MainWindow:
                 )
             except RuntimeError:
                 self._hidden_bootstrap_task = None
+
+    def _configure_mobile_webview(self) -> None:
+        """Android: отключаем жесты зума и растягиваем WebView на весь экран.
+
+        Toga включает pinch-zoom по умолчанию, а RelativeLayout контейнера
+        растёт под размер контента — из-за этого появляется прокрутка страницы.
+        """
+        if not is_mobile():
+            return
+        try:
+            impl = self.webview._impl
+            settings = getattr(impl, "settings", None)
+            if settings is not None:
+                settings.setBuiltInZoomControls(False)
+                settings.setDisplayZoomControls(False)
+                settings.setSupportZoom(False)
+                settings.setLoadWithOverviewMode(False)
+                settings.setUseWideViewPort(False)
+        except Exception as e:
+            logger.debug("mobile webview settings: %s", e)
+        try:
+            from android.view import ViewGroup
+
+            native = self.webview._impl.native
+            lp = native.getLayoutParams()
+            if lp is not None:
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                native.setLayoutParams(lp)
+            native.setOverScrollMode(2)  # OVER_SCROLL_NEVER
+            native.setVerticalScrollBarEnabled(False)
+            native.setHorizontalScrollBarEnabled(False)
+        except Exception as e:
+            logger.debug("mobile webview layout: %s", e)
+        # Контейнер окна растягивает RelativeLayout под размер контента
+        # (max(native, layout)) — из-за этого появляется прокрутка страницы.
+        try:
+            from android.view import ViewGroup
+
+            container = getattr(self.window._impl, "container", None)
+            native_content = getattr(container, "native_content", None)
+            if native_content is not None:
+                lp = native_content.getLayoutParams()
+                if lp is not None:
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    native_content.setLayoutParams(lp)
+        except Exception as e:
+            logger.debug("mobile container layout: %s", e)
 
     async def _bootstrap_when_hidden(self) -> None:
         await asyncio.sleep(3.0)
@@ -383,7 +468,7 @@ class MainWindow:
             logger.info("System tray not supported on %s", get_platform().value)
             return
 
-        assets = Path(__file__).resolve().parent / "assets"
+        assets = app_paths.assets_dir()
         icon_path = assets / "icon.ico"
         if not icon_path.exists():
             # Linux/macOS: png логотип
@@ -491,6 +576,12 @@ class MainWindow:
                 logger.debug("tray dispose: %s", e)
 
     def _toga_on_close(self, window, **kwargs):
+        if is_mobile():
+            # На Android window.hide() — no-op, и флаг «скрыто в трей»
+            # заморозил бы все JS-пушы. Выходим по-настоящему.
+            self.prepare_for_exit()
+            self.app.exit()
+            return True
         if self._user_requested_exit:
             try:
                 self._dispose_tray()
@@ -1114,10 +1205,15 @@ class MainWindow:
         self._is_resizing = False
 
     def _render_html(self) -> str:
-        initial_mode = json.dumps(self.config.mode)
+        mode = self.config.mode
+        if is_mobile() and mode in ("tun", "both"):
+            # На мобильных TUN недоступен — интерфейс стартует в PROXY.
+            mode = "proxy"
+        initial_mode = json.dumps(mode)
         return (
             _load_ui_html()
             .replace('"__INITIAL_MODE__"', initial_mode)
+            .replace("__IS_MOBILE__", "true" if is_mobile() else "false")
             .replace("__APP_VERSION__", APP_VERSION)
         )
 
@@ -1145,6 +1241,41 @@ class MainWindow:
 
         # Новая страница — мост снова рабочий
         self._js_bridge_reset()
+
+        if self._mobile_splash_phase:
+            # WebView проснулся (нативный splash уже снят) — теперь можно
+            # показать загрузочный экран без «светошумовой» вспышки.
+            self._mobile_splash_phase = False
+            self._loading_phase = True
+            from loading_window import build_loading_html
+
+            self._ui_deferred(
+                lambda: self.webview.set_content(
+                    "about:blank", build_loading_html(app_paths.assets_dir())
+                )
+            )
+            return
+
+        if self._loading_phase:
+            # Загрузочный экран: мост и bootstrap ещё не нужны.
+            self._loading_phase = False
+            asyncio.create_task(self._swap_to_main_ui())
+            return
+
+        if self._pending_main_ui:
+            # Основной UI загружен после загрузочного экрана: мост и bootstrap
+            # запускаются здесь, а не в _swap_to_main_ui, иначе поллер
+            # стартовал бы на загрузочной странице.
+            self._pending_main_ui = False
+            self._install_web_message_handler()
+            if not self._ready_notified:
+                self._ready_notified = True
+                self._schedule_install_tray()
+                self._start_background_tasks()
+                if self.on_ready:
+                    self.on_ready()
+            return
+
         self._install_web_message_handler()
 
         if not self._ready_notified:
@@ -1155,6 +1286,40 @@ class MainWindow:
                 self.on_ready()
         else:
             asyncio.create_task(self._repush_state())
+
+    async def _swap_to_main_ui(self) -> None:
+        """Android: загрузочный экран → основной UI в том же окне."""
+        try:
+            await asyncio.to_thread(self._seed_builtin_routing)
+            await asyncio.to_thread(self.xray_manager.ensure_geofiles)
+        except Exception as e:
+            logger.warning("geo-файлы не скачаны: %s", e)
+        try:
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+            self._core_error = None
+        except Exception as e:
+            self._core_error = str(e)
+            logger.info("Ядро недоступно: %s", e)
+        if self._core_error is None:
+            # Встроенное ядро найдено — показываем его версию в настройках.
+            try:
+                await asyncio.to_thread(self.xray_manager.get_core_version)
+            except Exception as e:
+                logger.debug("get_core_version: %s", e)
+        # set_content из колбэка загрузки — реентерабельный вызов в WebView.
+        # Откладываем на следующий тик UI-потока (как в _handle_reload).
+        self._pending_main_ui = True
+        self._ui_deferred(
+            lambda: self.webview.set_content("about:blank", self._render_html())
+        )
+
+    def _seed_builtin_routing(self) -> None:
+        """Копирует встроенный пресет в config_dir при первом запуске (Android)."""
+        seed = app_paths.APP_DIR / "cfg" / "routing" / "RU-auto-routing.json"
+        target = app_paths.routing_dir() / "RU-auto-routing.json"
+        if seed.exists() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(seed, target)
 
     def _install_web_message_handler(self) -> None:
         if self._web_message_handler_installed:
@@ -1313,6 +1478,12 @@ class MainWindow:
                         + json.dumps(pending["settings"], ensure_ascii=True)
                         + ");}catch(e){console.error('setSettings',e);}"
                     )
+                if "core_info" in pending:
+                    inject_parts.append(
+                        "try{if(window.setCoreInfo)window.setCoreInfo("
+                        + json.dumps(pending["core_info"], ensure_ascii=True)
+                        + ");}catch(e){console.error('setCoreInfo',e);}"
+                    )
                 if "xray_status" in pending:
                     st = pending["xray_status"]
                     inject_parts.append(
@@ -1427,6 +1598,10 @@ class MainWindow:
     def _save_mode(self, mode: str | None) -> None:
         if mode not in VALID_MODES:
             logger.warning("Интерфейс передал недопустимый режим: %r", mode)
+            asyncio.create_task(self._release_ui_busy())
+            return
+        if is_mobile() and mode in ("tun", "both"):
+            logger.warning("Режим %r недоступен на мобильной платформе", mode)
             asyncio.create_task(self._release_ui_busy())
             return
         old_mode = self.config.mode
@@ -1897,6 +2072,12 @@ class MainWindow:
         if not url.startswith("https://github.com/ADSFAL-US/Obxod-Box/"):
             logger.warning("open_url: отклонён URL %r", url)
             return
+        if is_mobile():
+            try:
+                self.app.open_in_browser(url)
+            except Exception as e:
+                logger.warning("open_url failed: %s", e)
+            return
         try:
             await asyncio.to_thread(webbrowser.open, url)
         except Exception as e:
@@ -1986,6 +2167,7 @@ class MainWindow:
             "proxy_listen":                    self.config.get("proxy_listen", "127.0.0.1"),
             "proxy_username":                  self.config.get("proxy_username", "obxod"),
             "proxy_password":                  self.config.get("proxy_password", ""),
+            "proxy_port":                      self.xray_manager.proxy_port,
             "routing_set":                     self.config.get("routing_set"),
             "routing_enabled":                 bool(self.config.get("routing_enabled", True)),
             "auto_update_enabled":             bool(self.config.get("auto_update_enabled", True)),
@@ -2000,7 +2182,9 @@ class MainWindow:
             "ping_after_subscription_update":  bool(
                 self.config.get("ping_after_subscription_update", False)
             ),
-            "autostart_supported":             sys.platform == "win32",
+            "autostart_supported":             supports_autostart(),
+            "core_switch_supported":           supports_core_switch(),
+            "tun_supported":                   supports_tun(),
         }
         if sys.platform == "win32":
             js = "window.setSettings(" + json.dumps(payload, ensure_ascii=True) + ");"
@@ -2041,6 +2225,20 @@ class MainWindow:
             XRAY_RELEASES,
         )
 
+        if is_mobile():
+            installed = await asyncio.to_thread(self.xray_manager.get_core_version)
+            payload = {
+                "installed": installed,
+                "selected": installed,
+                "supported": [],
+                "recommended": RECOMMENDED_XRAY_VERSION,
+                "releases": [],
+                "explicit": False,
+                "core_switch_supported": False,
+            }
+            self._queue_js_state("core_info", payload)
+            return
+
         installed = await asyncio.to_thread(self.xray_manager.get_core_version)
         payload = {
             "installed": installed,
@@ -2049,12 +2247,16 @@ class MainWindow:
             "recommended": RECOMMENDED_XRAY_VERSION,
             "releases": [list(r) for r in XRAY_RELEASES],
             "explicit": bool(self.config.get("xray_version_explicit", False)),
+            "core_switch_supported": supports_core_switch(),
         }
-        await self._push_js_safe(
-            "window.setCoreInfo && window.setCoreInfo("
-            + json.dumps(payload, ensure_ascii=False)
-            + ");"
-        )
+        if sys.platform == "win32":
+            await self._push_js_safe(
+                "window.setCoreInfo && window.setCoreInfo("
+                + json.dumps(payload, ensure_ascii=False)
+                + ");"
+            )
+        else:
+            self._queue_js_state("core_info", payload)
 
     async def _handle_set_core_version(self, version) -> None:
         from net_utils import XRAY_RELEASES
@@ -2253,7 +2455,7 @@ class MainWindow:
     # Пресеты маршрутизации
     # ------------------------------------------------------------------
     def _routing_dir(self) -> Path:
-        return Path(__file__).resolve().parent / "cfg" / "routing"
+        return app_paths.routing_dir()
 
     def _list_routing_sets(self) -> list[dict]:
         from net_utils import list_routing_sets
@@ -2417,6 +2619,9 @@ class MainWindow:
             return
         async with self._toggle_lock:
             try:
+                if self._core_error:
+                    await self._push_xray_status("error", self._core_error)
+                    return
                 running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
                 if running:
                     logger.info("Toggle: останавливаю Xray")
@@ -2457,6 +2662,9 @@ class MainWindow:
                 logger.info("Toggle: запускаю Xray с конфигом id=%s", record["id"])
                 self._want_xray_running = True
                 await asyncio.to_thread(self.xray_manager.start, record["raw"])
+                # Порт прокси мог измениться (занят другим клиентом) —
+                # обновляем подсказку в настройках.
+                await self._push_settings()
 
             except Exception as e:
                 logger.error("Toggle error: %s", e, exc_info=True)
@@ -2492,7 +2700,7 @@ class MainWindow:
             logger.info("Автоподключение: нет активного конфига")
             return False
 
-        if self.config.mode in ("tun", "both") and not is_admin():
+        if self.config.mode in ("tun", "both") and not is_admin() and not is_mobile():
             logger.warning("Автоподключение невозможно: TUN требует прав администратора")
             self._notify_user(
                 "Автоподключение",
@@ -2574,7 +2782,7 @@ class MainWindow:
     # Провайдеры
     # ------------------------------------------------------------------
     def _providers_dir(self) -> Path:
-        return Path(__file__).resolve().parent / "cfg" / "providers"
+        return app_paths.providers_dir()
 
     def _list_providers(self) -> list[dict]:
         d = self._providers_dir()
@@ -2771,7 +2979,7 @@ class MainWindow:
                 self._start_subscription_auto_update()
 
             # Галочка автозапуска не должна врать, если задачу убрали извне.
-            if sys.platform == "win32":
+            if supports_autostart():
                 import autostart
 
                 self._autostart_actual = await asyncio.to_thread(autostart.is_enabled)

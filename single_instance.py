@@ -29,13 +29,25 @@ ERROR_ALREADY_EXISTS = 183
 ERROR_ACCESS_DENIED = 5
 
 _mutex_handle: int | None = None
+# Linux: фиксированный путь, а не $XDG_RUNTIME_DIR — приложение может работать
+# и от пользователя, и от root (после pkexec); разные пути дали бы два
+# «единственных» экземпляра.
+LINUX_LOCK_PATH = "/tmp/obxod-box.lock"
+_lock_fd: int | None = None
 
 
 # ----------------------------------------------------------------------
 # Общие пути / процессы
 # ----------------------------------------------------------------------
 def _instance_file() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    import app_paths
+    from platform_info import is_mobile
+
+    if is_mobile():
+        return app_paths.data_dir() / "instance.json"
+    # _real_home(), а не Path.home(): под pkexec HOME=/root, и elevated-процесс
+    # писал бы instance.json не туда, куда смотрит пользовательский запуск.
+    base = os.environ.get("LOCALAPPDATA") or str(app_paths._real_home())
     return Path(base) / "Obxod-BOX" / "instance.json"
 
 
@@ -125,9 +137,31 @@ def acquire(retries: int = 0, delay: float = 0.2) -> bool:
 
     retries нужен после terminate_pid: ядро освобождает мьютекс не мгновенно.
     """
-    global _mutex_handle
+    global _mutex_handle, _lock_fd
     if sys.platform != "win32":
-        return True
+        from platform_info import is_mobile
+
+        if is_mobile():
+            return True  # Android: один процесс на приложение
+        import fcntl
+
+        for attempt in range(retries + 1):
+            old = os.umask(0)
+            try:
+                fd = os.open(LINUX_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o666)
+            finally:
+                os.umask(old)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                if attempt < retries:
+                    time.sleep(delay)
+                    continue
+                return False
+            _lock_fd = fd
+            return True
+        return False
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -158,7 +192,13 @@ def acquire(retries: int = 0, delay: float = 0.2) -> bool:
 
 
 def release() -> None:
-    global _mutex_handle
+    global _mutex_handle, _lock_fd
+    if _lock_fd is not None:
+        try:
+            os.close(_lock_fd)
+        except OSError:
+            pass
+        _lock_fd = None
     if _mutex_handle is None or sys.platform != "win32":
         return
     try:

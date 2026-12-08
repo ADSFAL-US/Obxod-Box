@@ -106,6 +106,10 @@ def _iface_is_up(name: str) -> bool:
 
 
 def _probe_physical_default() -> "NetworkState | None":
+    from platform_info import is_mobile
+
+    if is_mobile():
+        return NetworkState(iface="android", is_up=True)
     candidates: list[str] = []
     if sys.platform.startswith("linux"):
         candidates = _linux_default_devs()
@@ -154,6 +158,11 @@ def _probe_psutil_physical() -> "NetworkState":
 
 def _probe_network() -> "NetworkState":
     """Активный физический интерфейс или down. Никогда не возвращает TUN."""
+    from platform_info import is_mobile
+
+    if is_mobile():
+        # Реальная проверка появится вместе с VpnService (ConnectivityManager).
+        return NetworkState(iface="android", is_up=True)
     via = _probe_physical_default()
     if via is not None:
         return via

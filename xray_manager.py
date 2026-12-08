@@ -28,6 +28,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import app_paths
 from net_utils import (
     SUPPORTED_XRAY_VERSIONS,
     apply_mode_to_config,
@@ -38,6 +39,7 @@ from net_utils import (
     download_wintun,
     download_xray,
     download_xray_version,
+    ensure_proxy_inbound,
     is_admin,
     load_routing_set,
     xray_binary_name,
@@ -53,6 +55,10 @@ RUNTIME_CONFIG_DUMP = "last-runtime-config.json"
 
 def probe_core_version(exe_path: Path, timeout: float = 5.0) -> str | None:
     """Версия бинаря Xray (`xray version`), либо None."""
+    from platform_info import is_mobile
+
+    if is_mobile():
+        return None
     try:
         result = subprocess.run(
             [str(exe_path), "version"],
@@ -609,10 +615,10 @@ class SupervisorClient:
 class XrayManager:  # pylint: disable=too-many-public-methods
     def __init__(self, app):
         self.app = app
-        self.cfg_path = Path(__file__).resolve().parent / "cfg" / "x-ray_conf.json"
-        self.logs_dir = Path(__file__).resolve().parent / "logs"
-        self.bin_dir = Path(__file__).resolve().parent / "bin"
-        self.geo_dir = Path(__file__).resolve().parent / "geo"
+        self.cfg_path = app_paths.config_dir() / "x-ray_conf.json"
+        self.logs_dir = app_paths.logs_dir()
+        self.bin_dir = app_paths.bin_dir()
+        self.geo_dir = app_paths.geo_dir()
 
         self.log_file = self.logs_dir / "x-ray.log"
         self.supervisor_log_file = self.logs_dir / "supervisor.log"
@@ -628,6 +634,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._supervisor_proc: subprocess.Popen | None = None
         self._supervisor_client: SupervisorClient | None = None
         self._supervisor_port: int = 0
+        # Android: ядро запускается напрямую, без supervisor.
+        self._android_proc: subprocess.Popen | None = None
+        self._android_stderr = None
 
         self._status: str = STATUS_STOPPED
         self._status_message: str = ""
@@ -636,6 +645,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._current_had_tun: bool = False
         self._runtime_config: dict = {}
         self._last_exit_code: int | None = None
+        # Порт локального прокси (может отличаться от 10808, если тот занят).
+        self.proxy_port: int = 10808
 
         self._last_raw_config: dict | None = None
 
@@ -718,6 +729,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # ------------------------------------------------------------------
     def ensure_xray_exe(self) -> Path:
         """Гарантирует, что bin/xray.exe соответствует config.xray_version."""
+        from platform_info import is_mobile
+
+        if is_mobile():
+            return self._ensure_android_core()
         selected = self.app.config.get("xray_version")
         if self.xray_exe.exists():
             if not selected:
@@ -740,12 +755,74 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     def get_core_version(self) -> str | None:
         """Версия активного бинаря (кэшируется в памяти)."""
+        from platform_info import is_mobile
+
+        if is_mobile():
+            return self._android_core_version()
         if self._core_version is not None:
             return self._core_version
         if not self.xray_exe.exists():
             return None
         self._core_version = probe_core_version(self.xray_exe)
         return self._core_version
+
+    # ------------------------------------------------------------------
+    # Android: ядро из nativeLibraryDir (jniLibs)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _android_native_lib_dir() -> Path | None:
+        """Каталог, из которого Android разрешает exec (nativeLibraryDir)."""
+        try:
+            from java import jclass  # type: ignore
+
+            activity = jclass("org.beeware.android.MainActivity").singletonThis
+            info = activity.getApplicationInfo()
+            return Path(str(info.nativeLibraryDir))
+        except Exception as e:
+            logger.warning("nativeLibraryDir недоступен: %s", e)
+            return None
+
+    def _android_core_candidates(self) -> list[tuple[str, Path]]:
+        """Все встроенные ядра: [(версия, путь)] из libxray_<ver>.so."""
+        lib_dir = self._android_native_lib_dir()
+        if lib_dir is None or not lib_dir.exists():
+            return []
+        out: list[tuple[str, Path]] = []
+        for path in sorted(lib_dir.glob("libxray_*.so")):
+            raw = path.name[len("libxray_"):-len(".so")]
+            version = raw.replace("_", ".")
+            out.append((version, path))
+        return out
+
+    def _android_core_version(self) -> str | None:
+        selected = self.app.config.get("xray_version")
+        candidates = self._android_core_candidates()
+        if not candidates:
+            return None
+        for version, _ in candidates:
+            if version == selected:
+                return version
+        return candidates[0][0]
+
+    def _ensure_android_core(self) -> Path:
+        """Выбирает встроенное ядро из APK и возвращает путь к нему."""
+        candidates = self._android_core_candidates()
+        if not candidates:
+            raise RuntimeError("Ядро Xray не встроено в эту сборку Android")
+        selected = self.app.config.get("xray_version")
+        for version, path in candidates:
+            if version == selected:
+                self.xray_exe = path
+                self._core_version = version
+                return path
+        version, path = candidates[0]
+        logger.info(
+            "Выбранной версии %s нет в APK — использую встроенную %s",
+            selected, version,
+        )
+        self.xray_exe = path
+        self._core_version = version
+        return path
 
     def _cached_core_path(self, version: str) -> Path:
         stem, suffix = os.path.splitext(xray_binary_name())
@@ -849,6 +926,12 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         return Path(__file__).resolve().parent / SUPERVISOR_SCRIPT_NAME
 
     def _spawn_supervisor(self) -> SupervisorClient:
+        from platform_info import is_mobile
+
+        if is_mobile():
+            raise RuntimeError(
+                "На Android supervisor недоступен: ядро запускается напрямую"
+            )
         script = self._supervisor_script_path()
         if not script.exists():
             raise RuntimeError(f"Не найден {script}")
@@ -965,7 +1048,15 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # Сборка runtime-конфига
     # ------------------------------------------------------------------
     def _build_runtime_config(self, xray_config: dict) -> dict:
+        from platform_info import is_mobile
+
         mode = str(self.app.config.mode or "proxy").lower()
+
+        # Android/iOS: системный TUN недоступен без VpnService, поэтому
+        # TUN-режимы деградируют до локального прокси.
+        if is_mobile() and mode in ("tun", "both"):
+            logger.info("Мобильная платформа: режим %r → proxy", mode)
+            mode = "proxy"
 
         if mode in ("tun", "both"):
             if not is_admin():
@@ -996,9 +1087,15 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         runtime = apply_mode_to_config(xray_config, mode, physical_iface=physical_iface)
         runtime = apply_transport_compat(runtime)
 
+        # Без локального инбаунда ядру нечего слушать: UI не сможет
+        # подключиться, а _await_ready будет ждать порт впустую.
+        if mode in ("proxy", "both"):
+            runtime = ensure_proxy_inbound(runtime)
+            runtime = self._remap_busy_proxy_ports(runtime)
+
         routing_set = self.app.config.get("routing_set")
         if routing_set and self.app.config.get("routing_enabled", True):
-            routing_dir = Path(__file__).resolve().parent / "cfg" / "routing"
+            routing_dir = app_paths.routing_dir()
             preset = load_routing_set(routing_dir, routing_set)
             if preset:
                 runtime = apply_routing_to_config(runtime, preset)
@@ -1036,6 +1133,34 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         }
         self._current_mode = mode
         self._current_had_tun = _has_tun(runtime)
+        return runtime
+
+    def _remap_busy_proxy_ports(self, runtime: dict) -> dict:
+        """Переносит локальные прокси-инбаунды на свободный порт.
+
+        На Android порт 10808 часто занят другим VPN-клиентом — ядро падает
+        с «address already in use». Порт запоминается в self.proxy_port,
+        чтобы UI показал актуальное значение.
+        """
+        from net_utils import PROXY_INBOUND_PROTOS, pick_proxy_port
+
+        for ib in runtime.get("inbounds") or []:
+            proto = (ib.get("protocol") or "").lower()
+            if proto not in PROXY_INBOUND_PROTOS:
+                continue
+            port = ib.get("port")
+            if not isinstance(port, int):
+                continue
+            if _port_open("127.0.0.1", port):
+                new_port = pick_proxy_port(port)
+                if new_port != port:
+                    logger.info(
+                        "Порт %s занят — прокси переедет на %s", port, new_port
+                    )
+                    ib["port"] = new_port
+                    port = new_port
+            self.proxy_port = port
+            break
         return runtime
 
     def _get_physical_interface(self) -> str:
@@ -1414,6 +1539,26 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # Статус
     # ------------------------------------------------------------------
     def _refresh(self) -> None:
+        from platform_info import is_mobile
+
+        if is_mobile():
+            proc = getattr(self, "_android_proc", None)
+            if (
+                proc is not None
+                and proc.poll() is not None
+                and self._status in (STATUS_RUNNING, STATUS_STARTING)
+            ):
+                rc = proc.returncode
+                self._android_proc = None
+                self._current_inbound_ports = []
+                self._current_had_tun = False
+                self._runtime_config = {}
+                self._last_exit_code = rc
+                self._set_status(
+                    STATUS_ERROR,
+                    f"Соединение не установлено: {describe_exit_code(rc).status_message}",
+                )
+            return
         client = self._supervisor_client
         if client is None:
             return
@@ -1488,6 +1633,17 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     @property
     def xray_status(self) -> dict:
         """Снимок состояния xray от supervisor'а: running/pid/exit_code."""
+        from platform_info import is_mobile
+
+        if is_mobile():
+            proc = getattr(self, "_android_proc", None)
+            if proc is None:
+                return {"running": False, "pid": None, "exit_code": None}
+            return {
+                "running": proc.poll() is None,
+                "pid": proc.pid,
+                "exit_code": proc.returncode,
+            }
         client = self._supervisor_client
         if client is None:
             return {}
@@ -1556,6 +1712,12 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         # показывать анимацию сразу, не ожидая ответа ядра.
         self._set_status(STATUS_STARTING, "Запуск Xray...")
 
+        from platform_info import is_mobile
+
+        if is_mobile():
+            self._start_android(runtime)
+            return
+
         try:
             client = self._ensure_supervisor()
         except Exception as e:
@@ -1577,6 +1739,78 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         # Пост-старт (cleaner + ready-watcher) требует event loop.
         # Метод могут вызвать из to_thread → ставим задачи через loop.
         self._schedule_on_loop(self._post_start_on_loop)
+
+    # ------------------------------------------------------------------
+    # Android: прямой запуск ядра (без supervisor)
+    # ------------------------------------------------------------------
+    def _start_android(self, runtime: dict) -> None:
+        """Запускает xray напрямую из nativeLibraryDir.
+
+        Supervisor на Android недоступен (нет отдельного python-процесса),
+        поэтому процессом управляет сам клиент.
+        """
+        self._android_stop_proc()
+        env = os.environ.copy()
+        env["XRAY_LOCATION_ASSET"] = str(self.geo_dir.resolve())
+        cfg_json = json.dumps(runtime, ensure_ascii=False)
+        try:
+            stderr_file = open(self.logs_dir / "x-ray-stderr.log", "wb")
+        except OSError:
+            stderr_file = subprocess.DEVNULL
+        try:
+            proc = subprocess.Popen(
+                [str(self.xray_exe), "run", "-c", "stdin:"],
+                cwd=str(self.geo_dir),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except Exception as e:
+            self._set_status(STATUS_ERROR, f"Не удалось запустить ядро: {e}")
+            raise
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(cfg_json)
+                proc.stdin.flush()
+                proc.stdin.close()
+        except Exception as e:
+            logger.warning("Не удалось передать конфиг ядру: %s", e)
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            self._set_status(STATUS_ERROR, f"Не удалось передать конфиг ядру: {e}")
+            raise
+        self._android_proc = proc
+        self._android_stderr = stderr_file if stderr_file is not subprocess.DEVNULL else None
+        logger.info("Xray (Android) запущен напрямую, pid=%s", proc.pid)
+        self._schedule_on_loop(self._post_start_on_loop)
+
+    def _android_stop_proc(self) -> None:
+        proc = getattr(self, "_android_proc", None)
+        self._android_proc = None
+        stderr_file = getattr(self, "_android_stderr", None)
+        self._android_stderr = None
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        except Exception as e:
+            logger.debug("android stop: %s", e)
 
     def _dump_runtime_config(self, runtime: dict) -> None:
         """Сохраняет редактированную копию runtime-конфига в logs/.
@@ -1613,11 +1847,17 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             self._ready_task = None
 
     async def _await_ready(self, timeout: float = 20.0) -> None:
+        from platform_info import is_mobile
+
         ports = list(self._current_inbound_ports)
         is_tun_mode = self._current_had_tun
         deadline = time.monotonic() + timeout
 
         try:
+            if is_mobile():
+                await self._await_ready_android(deadline, timeout)
+                return
+
             while time.monotonic() < deadline:
                 client = self._supervisor_client
                 if client is not None:
@@ -1661,6 +1901,56 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         except asyncio.CancelledError:
             return
 
+    async def _await_ready_android(self, deadline: float, timeout: float) -> None:
+        """Android: ядро запущено напрямую, supervisor'а нет.
+
+        Проверяем, что процесс жив, и (если есть прокси-инбаунды) что порт
+        слушается. Пустой список портов — не ошибка: конфиг может не иметь
+        локальных инбаундов.
+        """
+        ports = list(self._current_inbound_ports)
+        try:
+            while time.monotonic() < deadline:
+                proc = getattr(self, "_android_proc", None)
+                if proc is None:
+                    self._set_status(STATUS_ERROR, "Ядро не запущено")
+                    return
+                rc = proc.poll()
+                if rc is not None:
+                    self._last_exit_code = int(rc)
+                    self._current_inbound_ports = []
+                    self._current_had_tun = False
+                    self._runtime_config = {}
+                    reason = describe_exit_code(rc)
+                    logger.warning("Xray (Android) умер при старте (exit=%s)", rc)
+                    self._set_status(
+                        STATUS_ERROR,
+                        f"Соединение не установлено: {reason.status_message}",
+                    )
+                    return
+
+                if ports:
+                    if any(_port_open("127.0.0.1", p) for p in ports):
+                        # Порт мог открыть чужой процесс — убеждаемся,
+                        # что наше ядро всё ещё живо.
+                        await asyncio.sleep(0.3)
+                        if proc.poll() is None:
+                            self._set_status(STATUS_RUNNING, "Xray работает")
+                            return
+                else:
+                    # Нет портов для проверки — даём ядру секунду на инициализацию.
+                    if time.monotonic() > deadline - timeout + 1.0:
+                        self._set_status(STATUS_RUNNING, "Xray работает")
+                        return
+
+                await asyncio.sleep(0.3)
+
+            self._set_status(
+                STATUS_ERROR, f"Xray не поднялся за {int(timeout)} сек"
+            )
+        except asyncio.CancelledError:
+            return
+
     def stop(self) -> None:
         # Отмена asyncio-задач — через loop: метод могут вызвать
         # из рабочего потока (asyncio.to_thread).
@@ -1668,6 +1958,16 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
         # Сразу показываем «Отключение...»: UI не должен ждать supervisor'а.
         self._set_status(STATUS_STOPPING, "Отключение...")
+
+        from platform_info import is_mobile
+
+        if is_mobile():
+            self._android_stop_proc()
+            self._current_inbound_ports = []
+            self._current_had_tun = False
+            self._runtime_config = {}
+            self._set_status(STATUS_STOPPED, "Отключено")
+            return
 
         client = self._supervisor_client
         if client is not None:
@@ -1709,6 +2009,11 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     @property
     def is_running(self) -> bool:
+        from platform_info import is_mobile
+
+        if is_mobile():
+            proc = getattr(self, "_android_proc", None)
+            return proc is not None and proc.poll() is None
         self._refresh()
         client = self._supervisor_client
         if client is None:

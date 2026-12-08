@@ -17,6 +17,13 @@ class Platform(str, Enum):
 
 @lru_cache(maxsize=1)
 def get_platform() -> Platform:
+    # Android: Chaquopy выставляет sys.platform == "android" (это же значение
+    # использует pip при выборе toga-android). Проверяем до "linux".
+    if sys.platform == "android":
+        return Platform.ANDROID
+    if hasattr(sys, "getandroidapilevel"):
+        return Platform.ANDROID
+
     # Android/iOS via BeeWare: sys.platform is still linux/darwin, but
     # toga/android markers or env may be set. Detect common cases.
     try:
@@ -52,6 +59,27 @@ def supports_tun() -> bool:
 
 def supports_winforms_tray() -> bool:
     return get_platform() == Platform.WINDOWS
+
+
+def supports_core_switch() -> bool:
+    """Переключение версии ядра в рантайме."""
+    return get_platform() in (Platform.WINDOWS, Platform.LINUX, Platform.MACOS)
+
+
+def supports_autostart() -> bool:
+    return get_platform() in (Platform.WINDOWS, Platform.LINUX)
+
+
+def tun_backend() -> str:
+    """wintun | native | vpnservice | none"""
+    plat = get_platform()
+    if plat == Platform.WINDOWS:
+        return "wintun"
+    if plat in (Platform.LINUX, Platform.MACOS):
+        return "native"
+    if plat == Platform.ANDROID:
+        return "vpnservice"
+    return "none"
 
 
 def is_mobile() -> bool:

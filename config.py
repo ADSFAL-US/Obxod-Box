@@ -9,6 +9,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+import app_paths
 from net_utils import RECOMMENDED_XRAY_VERSION
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ DEFAULTS: dict[str, Any] = {
 
 class Config:
     def __init__(self, path: Path | None = None) -> None:
-        self._path: Path = path or (Path(__file__).resolve().parent / "cfg" / "app-config.json")
+        self._path: Path = path or (app_paths.config_dir() / "app-config.json")
         self._data: dict[str, Any] = dict(DEFAULTS)
         self.load()
 
@@ -113,6 +114,7 @@ class Config:
                     os.chmod(self._path, 0o600)
                 except OSError:
                     pass
+            app_paths.fix_owner(self._path)
             logger.info("Конфигурация сохранена в %s", self._path)
         except OSError as exc:
             logger.error("Не удалось сохранить конфиг %s: %s", self._path, exc)

@@ -15,6 +15,7 @@ from toga.constants import WindowState
 from toga.style import Pack
 from toga.style.pack import COLUMN
 
+import app_paths
 from config import Config
 from net_utils import (
     GEOIP_URL,
@@ -367,9 +368,8 @@ class LoadingWindow:
     # ── Этапы загрузки ─────────────────────────────────────────────────
     async def run_download_stages(self) -> None:
         """Скачивает Xray, Wintun, geoip, geosite с прогрессом и подписями."""
-        base = Path(__file__).resolve().parent
-        bin_dir = base / "bin"
-        geo_dir = base / "geo"
+        bin_dir = app_paths.bin_dir()
+        geo_dir = app_paths.geo_dir()
 
         async def run_stage(
             start: int,
@@ -618,11 +618,10 @@ class LoadingWindow:
         await self._apply_status()
 
         try:
-            app_dir = Path(__file__).resolve().parent
             await asyncio.to_thread(
                 run_installer_silent,
                 installer_path,
-                app_dir,
+                app_paths.APP_DIR,
             )
         except Exception as exc:
             logger.error("Не удалось запустить установщик: %s", exc)
@@ -662,21 +661,28 @@ class LoadingWindow:
             os._exit(0)
 
     def load_svg_animation(self):
-        svg_path = self.app.paths.app / "assets" / "startup-animation500x500.svg"
-        try:
-            raw_svg = svg_path.read_text(encoding="utf-8")
-        except OSError:
-            # Фолбэк, если ассета нет
-            raw_svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
-                '<circle cx="100" cy="100" r="80" fill="#6c5ce7" />'
-                '<text x="100" y="110" fill="#ffffff" text-anchor="middle" '
-                'font-family="sans-serif" font-size="20">Loading...</text></svg>'
-            )
+        self.webview.set_content(
+            "about:blank", build_loading_html(app_paths.assets_dir())
+        )
 
-        svg = crop_svg(raw_svg, crop=50)
 
-        html = f"""<!DOCTYPE html>
+def build_loading_html(assets_dir: Path) -> str:
+    """HTML загрузочного экрана. Используется и LoadingWindow, и Android-окном."""
+    svg_path = Path(assets_dir) / "startup-animation500x500.svg"
+    try:
+        raw_svg = svg_path.read_text(encoding="utf-8")
+    except OSError:
+        # Фолбэк, если ассета нет
+        raw_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+            '<circle cx="100" cy="100" r="80" fill="#6c5ce7" />'
+            '<text x="100" y="110" fill="#ffffff" text-anchor="middle" '
+            'font-family="sans-serif" font-size="20">Loading...</text></svg>'
+        )
+
+    svg = crop_svg(raw_svg, crop=50)
+
+    return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -730,4 +736,3 @@ class LoadingWindow:
   </script>
 </body>
 </html>"""
-        self.webview.set_content("about:blank", html)

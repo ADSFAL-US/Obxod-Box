@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Obxod-BOX
+Exec=/usr/bin/obxod-box
+Icon=obxod-box
+Terminal=false
+Categories=Network;

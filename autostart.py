@@ -29,7 +29,30 @@ _CREATE_NO_WINDOW = 0x08000000
 
 
 def _supported() -> bool:
-    return sys.platform == "win32"
+    from platform_info import Platform, get_platform
+
+    return sys.platform == "win32" or get_platform() == Platform.LINUX
+
+
+def _linux_desktop_path() -> Path:
+    import app_paths
+
+    return app_paths._real_home() / ".config" / "autostart" / "obxod-box.desktop"
+
+
+def _linux_desktop_entry(background: bool) -> str:
+    import app_paths
+
+    exec_line = f"{app_paths.APP_DIR / 'start.sh'}"
+    if background:
+        exec_line += " --tray"
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Obxod-BOX\n"
+        f"Exec={exec_line}\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
 
 
 def command_line(background: bool) -> str:
@@ -78,6 +101,8 @@ def is_enabled() -> bool:
     """Фактическое состояние ОС (задача или реестр), а не конфиг."""
     if not _supported():
         return False
+    if sys.platform != "win32":
+        return _linux_desktop_path().exists()
     return _task_exists() or _registry_value() is not None
 
 
@@ -152,9 +177,11 @@ def _delete_registry() -> None:
 
 
 def enable(background: bool) -> bool:
-    """Ставит автозапуск. False — не удалось (или платформа не Windows)."""
+    """Ставит автозапуск. False — не удалось (или платформа не поддерживается)."""
     if not _supported():
         return False
+    if sys.platform != "win32":
+        return _linux_enable(background)
     if not _START_BAT.exists():
         logger.warning("autostart: %s не найден — автозапуск не ставится", _START_BAT)
         return False
@@ -168,10 +195,29 @@ def enable(background: bool) -> bool:
     return False
 
 
+def _linux_enable(background: bool) -> bool:
+    path = _linux_desktop_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_linux_desktop_entry(background), encoding="utf-8")
+    except OSError as e:
+        logger.warning("autostart: запись %s не удалась: %s", path, e)
+        return False
+    logger.info("autostart: XDG-файл записан (background=%s)", background)
+    return True
+
+
 def disable() -> bool:
     """Снимает автозапуск (оба механизма)."""
     if not _supported():
         return False
+    if sys.platform != "win32":
+        try:
+            _linux_desktop_path().unlink()
+        except OSError:
+            pass
+        logger.info("autostart: XDG-файл удалён")
+        return True
     _unregister_task()
     _delete_registry()
     logger.info("autostart: автозапуск снят")
@@ -182,6 +228,15 @@ def sync(background: bool) -> bool:
     """Приводит ОС к нужному состоянию (идемпотентно)."""
     if not _supported():
         return False
+    if sys.platform != "win32":
+        path = _linux_desktop_path()
+        expected = _linux_desktop_entry(background)
+        try:
+            if path.exists() and path.read_text(encoding="utf-8") == expected:
+                return True
+        except OSError:
+            pass
+        return _linux_enable(background)
     if not _START_BAT.exists():
         logger.warning("autostart: %s не найден — автозапуск не ставится", _START_BAT)
         return False

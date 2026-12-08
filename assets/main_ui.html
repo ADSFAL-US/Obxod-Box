@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <style>
   html { color-scheme: dark; }
   body {
@@ -793,6 +794,75 @@
   .settings-item select:focus,
   .settings-item input:focus { border-color: #6c5ce7; }
 
+  /* ── Кастомный выпадающий список ───────────────────────────────── */
+  .cs-native { display: none !important; }
+  .cs-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 92px;
+    max-width: 200px;
+    padding: 6px 10px;
+    background: #3a3a3a;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .cs-wrap:hover { background: #424242; }
+  .cs-wrap.cs-open { border-color: #6c5ce7; }
+  .cs-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cs-label.cs-placeholder { color: #888; }
+  .cs-arrow { color: #888; font-size: 11px; line-height: 1; transition: transform 0.2s; }
+  .cs-wrap.cs-open .cs-arrow { transform: rotate(180deg); }
+  .cs-list {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 100%;
+    max-height: 260px;
+    overflow-y: auto;
+    background: #3a3a3a;
+    border: 1px solid #4a4a4a;
+    border-radius: 10px;
+    padding: 4px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    z-index: 400;
+    animation: cs-in 0.14s ease;
+  }
+  @keyframes cs-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .cs-option {
+    padding: 9px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: #ddd;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .cs-option:hover { background: #4a4a4a; color: #fff; }
+  .cs-option.selected { background: #6c5ce7; color: #fff; }
+  .cs-group {
+    padding: 8px 12px 4px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+  }
+
   .settings-hint {
     font-size: 11px;
     color: #888;
@@ -1011,7 +1081,6 @@
   .switch input:checked + span::before { transform: translateX(18px); }
 
   @media (max-width: 520px), (max-height: 560px) {
-    body { overflow: auto; }
     :root { --pickers-w: clamp(260px, 88vw, 480px); }
     .pickers { top: 58%; }
     .toggle-wrapper { bottom: 16px; }
@@ -1019,6 +1088,169 @@
     .picker-list { max-height: 150px; }
     .ping-btn { width: 28px; height: 28px; }
     .active-ping { right: 34px; }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     Мобильная раскладка (Android/iOS): одна колонка, всё в экране.
+     ══════════════════════════════════════════════════════════════════ */
+  @media (max-width: 760px) {
+    :root {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --mobile-pad: 16px;
+    }
+    body {
+      overflow: hidden;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    /* Верхняя панель: кнопки в одну строку, с учётом статус-бара. */
+    .hamburger {
+      top: calc(var(--safe-top) + 10px);
+      left: var(--mobile-pad);
+      padding: 10px;
+      border-radius: 12px;
+    }
+    .import-btn,
+    .refresh-btn {
+      top: calc(var(--safe-top) + 10px);
+      width: 40px;
+      height: 40px;
+    }
+    .import-btn { right: var(--mobile-pad); }
+    .refresh-btn { right: calc(var(--mobile-pad) + 48px); }
+
+    /* Куб — верхняя треть, компактный. */
+    .face-area {
+      top: calc(var(--safe-top) + 22vh);
+      left: 50%;
+    }
+    .face-square {
+      width: clamp(96px, 30vw, 150px);
+      height: clamp(96px, 30vw, 150px);
+      border-width: 5px;
+    }
+    .face-container { padding: 14px; border-radius: 24px; }
+
+    /* Пикеры — под кубом, на всю ширину минус отступы. */
+    .pickers {
+      top: auto;
+      bottom: calc(var(--safe-bottom) + 92px);
+      left: 50%;
+      width: calc(100vw - 2 * var(--mobile-pad));
+      max-width: 520px;
+      gap: 8px;
+    }
+    .picker-card { padding: 12px 14px; min-height: 52px; }
+    .picker-name { font-size: 13px; }
+    .picker-list {
+      max-height: min(46vh, 320px);
+      bottom: calc(100% + 8px);
+    }
+    .picker-item { padding: 12px 12px; }
+    .picker-item .picker-name { font-size: 13px; }
+    .xray-status { font-size: 12px; padding: 4px 2px 0; }
+
+    /* Тоггл режима — над системной панелью. */
+    .toggle-wrapper {
+      bottom: calc(var(--safe-bottom) + 14px);
+      padding: 5px 7px;
+    }
+    .toggle-segment {
+      width: 46px;
+      height: 46px;
+      font-size: 9px;
+    }
+    .info-box {
+      left: 50%;
+      right: auto;
+      bottom: calc(100% + 10px);
+      transform: translateX(-50%) translateY(8px);
+      min-width: 0;
+      width: calc(100vw - 32px);
+      max-width: 420px;
+    }
+    .info-box.visible { transform: translateX(-50%) translateY(0); }
+
+    /* Настройки: панель на весь экран, без сдвига куба. */
+    :root { --panel-w: 100vw; --panel-shift: 0px; }
+    body.settings-open .face-area,
+    body.settings-open .pickers,
+    body.settings-open .toggle-wrapper {
+      left: 50%;
+    }
+    body.settings-open .pickers {
+      width: calc(100vw - 2 * var(--mobile-pad));
+    }
+    .settings-panel { border-right: none; }
+    .settings-header { padding-top: calc(var(--safe-top) + 14px); }
+    .settings-body { padding-bottom: calc(var(--safe-bottom) + 24px); }
+
+    /* Полные настройки: вкладки сверху горизонтальной лентой. */
+    .settings-full { flex-direction: column; }
+    .settings-rail {
+      width: 100%;
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+      padding: calc(var(--safe-top) + 8px) 10px 8px;
+      border-right: none;
+      border-bottom: 1px solid #3a3a3a;
+      overflow-x: auto;
+      overflow-y: hidden;
+      flex-shrink: 0;
+    }
+    .settings-rail::-webkit-scrollbar { height: 0; }
+    .settings-back {
+      margin-bottom: 0;
+      padding: 8px 10px;
+      flex-shrink: 0;
+    }
+    .settings-tab {
+      padding: 8px 12px;
+      flex-shrink: 0;
+      font-size: 12.5px;
+    }
+    .settings-tab.active::before { display: none; }
+    .settings-rail-sep,
+    .settings-rail-spacer { display: none; }
+    .settings-tab.about { border-top: none; margin-top: 0; }
+    .settings-content {
+      padding: 16px var(--mobile-pad) calc(var(--safe-bottom) + 28px);
+    }
+    .settings-page { max-width: none; }
+    /* Строки с полем ввода/списком — в колонку: подпись сверху, контрол снизу. */
+    .settings-item {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .settings-item > label:first-child { flex: 1 1 100%; }
+    .settings-item select,
+    .settings-item input[type="text"],
+    .settings-item input[type="number"] {
+      max-width: none;
+      width: 100%;
+      min-width: 0;
+    }
+    .cs-wrap {
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+      padding: 11px 12px;
+      font-size: 14px;
+    }
+    /* Тоггл режима не должен перекрывать настройки. */
+    body.settings-open .toggle-wrapper { display: none; }
+    .cs-list {
+      left: 0;
+      right: 0;
+      max-height: 46vh;
+    }
+    .cs-option { padding: 12px 14px; font-size: 14px; }
+
+    /* Модалки — на всю ширину. */
+    .modal-content { width: calc(100vw - 32px); max-width: 480px; }
   }
 </style>
 </head>
@@ -1404,6 +1636,7 @@
             </div>
 
             <div class="settings-hint" id="proxyHint"></div>
+            <div class="settings-hint" id="proxyPortHint"></div>
             <div class="settings-hint" id="proxyApplyHint">
               Изменения прокси применятся при следующем подключении.
             </div>
@@ -1837,7 +2070,14 @@
     }, true);
 
     const initialMode = "__INITIAL_MODE__";
+    const isMobilePlatform = __IS_MOBILE__;
     const segments = document.querySelectorAll('.toggle-segment');
+    if (isMobilePlatform) {
+      // На мобильных системный TUN недоступен — оставляем только PROXY.
+      segments.forEach(seg => {
+        if (seg.dataset.mode !== 'proxy') seg.style.display = 'none';
+      });
+    }
     segments.forEach(segment => {
       if (segment.dataset.mode === initialMode) {
         segment.classList.add('active');
@@ -2629,6 +2869,14 @@
       }
     }
 
+    function updateProxyPortHint(port) {
+      const el = document.getElementById('proxyPortHint');
+      if (!el) return;
+      el.textContent = port
+        ? 'Порт прокси: ' + port + ' (HTTP/SOCKS5).'
+        : '';
+    }
+
     function regenerateProxyPassword() {
       sendToPython({ action: "regenerate_proxy_password" });
     }
@@ -2703,6 +2951,7 @@
       applySettingValue('proxy_auth_enabled',              cfg.proxy_auth_enabled !== false);
       applySettingValue('proxy_username',                  cfg.proxy_username || 'obxod');
       applySettingValue('proxy_password',                  cfg.proxy_password || '');
+      updateProxyPortHint(cfg.proxy_port);
       applySettingValue('autostart_enabled',               cfg.autostart_enabled === true);
       applySettingValue('autostart_background',            cfg.autostart_background !== false);
       applySettingValue('autoconnect_enabled',             cfg.autoconnect_enabled === true);
@@ -2718,6 +2967,30 @@
       if (autostartSection) {
         autostartSection.style.display = cfg.autostart_supported === false ? 'none' : '';
       }
+
+      // Мобильные платформы: системный TUN недоступен — оставляем только PROXY.
+      if (cfg.tun_supported === false) {
+        document.querySelectorAll('.toggle-segment').forEach(seg => {
+          if (seg.dataset.mode !== 'proxy') seg.style.display = 'none';
+        });
+        const infoBox = document.querySelector('.info-box');
+        if (infoBox) {
+          infoBox.innerHTML =
+            '<strong>Инфо:</strong> На этой платформе доступен только режим ' +
+            '<strong>PROXY</strong> — локальный HTTP/SOCKS прокси.';
+        }
+      }
+
+      const coreOff = cfg.core_switch_supported === false;
+      const coreSelect = document.getElementById('setCoreVersion');
+      if (coreSelect) {
+        const row = coreSelect.closest('.settings-item');
+        if (row) row.style.display = coreOff ? 'none' : '';
+      }
+      ['coreWarning', 'coreResetBtn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && coreOff) el.style.display = 'none';
+      });
 
       const rs = document.getElementById('setRoutingSet');
       if (rs && rs.options.length > 0) {
@@ -2741,6 +3014,13 @@
     window.setCoreInfo = function(info) {
       if (!info || typeof info !== 'object') return;
       coreInfo = info;
+      // На Android версия ядра фиксирована сборкой: показываем её, но
+      // не даём переключать (список версий скрыт в setSettings).
+      if (info.core_switch_supported === false) {
+        const installedEl = document.getElementById('coreInstalled');
+        if (installedEl) installedEl.textContent = info.installed || '—';
+        return;
+      }
       const installed = document.getElementById('coreInstalled');
       if (installed) installed.textContent = info.installed || '—';
 
@@ -2936,6 +3216,111 @@
         xrayLogTimer = null;
       }
     }
+
+    // ── Кастомные выпадающие списки ─────────────────────────────────
+    // Нативный <select> на Android выглядит чужим и не поддаётся стилизации.
+    // Прячем его и рисуем свой список; значение и событие change сохраняются,
+    // поэтому вся существующая логика (applySettingValue, sendSetting) работает.
+    (function initCustomSelects() {
+      const selects = Array.prototype.slice.call(document.querySelectorAll('select'));
+      if (!selects.length) return;
+
+      let openWrap = null;
+
+      function closeOpen() {
+        if (!openWrap) return;
+        openWrap.classList.remove('cs-open');
+        const list = openWrap.querySelector('.cs-list');
+        if (list) list.remove();
+        openWrap = null;
+      }
+
+      function buildList(select, wrap) {
+        const list = document.createElement('div');
+        list.className = 'cs-list';
+        const groups = select.querySelectorAll('optgroup');
+        const addOption = (opt, parent) => {
+          const item = document.createElement('div');
+          item.className = 'cs-option' + (opt.selected ? ' selected' : '');
+          item.textContent = opt.textContent;
+          item.addEventListener('click', function (e) {
+            e.stopPropagation();
+            select.value = opt.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            syncLabel(select, wrap);
+            closeOpen();
+          });
+          parent.appendChild(item);
+        };
+        if (groups.length) {
+          groups.forEach(g => {
+            const title = document.createElement('div');
+            title.className = 'cs-group';
+            title.textContent = g.label;
+            list.appendChild(title);
+            Array.prototype.forEach.call(g.children, o => addOption(o, list));
+          });
+        } else {
+          Array.prototype.forEach.call(select.options, o => addOption(o, list));
+        }
+        wrap.appendChild(list);
+      }
+
+      function syncLabel(select, wrap) {
+        const label = wrap.querySelector('.cs-label');
+        if (!label) return;
+        const opt = select.options[select.selectedIndex];
+        label.textContent = opt ? opt.textContent : '';
+        label.classList.toggle('cs-placeholder', !select.value);
+      }
+
+      selects.forEach(select => {
+        const wrap = document.createElement('div');
+        wrap.className = 'cs-wrap';
+        const label = document.createElement('span');
+        label.className = 'cs-label';
+        const arrow = document.createElement('span');
+        arrow.className = 'cs-arrow';
+        arrow.textContent = '▾';
+        wrap.appendChild(label);
+        wrap.appendChild(arrow);
+        select.parentNode.insertBefore(wrap, select.nextSibling);
+        select.classList.add('cs-native');
+
+        wrap.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (openWrap === wrap) { closeOpen(); return; }
+          closeOpen();
+          buildList(select, wrap);
+          wrap.classList.add('cs-open');
+          openWrap = wrap;
+        });
+
+        // Программные изменения (applySettingValue, setCoreInfo, setRoutingSet)
+        // присваивают .value — атрибуты и children при этом не меняются,
+        // поэтому MutationObserver их не видит. Перехватываем сеттер.
+        const proto = Object.getPrototypeOf(select);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) {
+          Object.defineProperty(select, 'value', {
+            configurable: true,
+            get() { return desc.get.call(this); },
+            set(v) {
+              desc.set.call(this, v);
+              syncLabel(select, wrap);
+            },
+          });
+        }
+
+        const observer = new MutationObserver(() => syncLabel(select, wrap));
+        observer.observe(select, { childList: true, subtree: true, attributes: true });
+        select.addEventListener('change', () => syncLabel(select, wrap));
+        syncLabel(select, wrap);
+      });
+
+      document.addEventListener('click', closeOpen);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOpen(); });
+    })();
   </script>
 </body>
 </html>

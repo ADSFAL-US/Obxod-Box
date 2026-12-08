@@ -10,6 +10,7 @@ import logging
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -170,7 +171,7 @@ def _shell_execute_runas(exe: str, params: str) -> tuple[bool, int]:
 
 def relaunch_as_admin() -> bool:
     if sys.platform != "win32":
-        return False
+        return _relaunch_as_admin_linux()
 
     if getattr(sys, "frozen", False):
         exe = sys.executable
@@ -207,6 +208,35 @@ def relaunch_as_admin() -> bool:
     )
     os.environ.pop(_ELEVATED_ENV, None)
     return False
+
+
+def _relaunch_as_admin_linux() -> bool:
+    """Linux: перезапуск через pkexec.
+
+    `env` не используется: pkexec матчит polkit-политику по первому аргументу,
+    а флаг OBXOD_ELEVATED выставляет сам start.sh.
+    """
+    if was_elevated_attempt():
+        return False
+    if shutil.which("pkexec") is None:
+        logger.warning("pkexec не найден — TUN-режим недоступен")
+        return False
+
+    import app_paths
+
+    start_sh = app_paths.APP_DIR / "start.sh"
+    if not start_sh.exists():
+        logger.warning("%s не найден — TUN-режим недоступен", start_sh)
+        return False
+
+    cmd = ["pkexec", str(start_sh), *sys.argv[1:]]
+    try:
+        subprocess.Popen(cmd, close_fds=True)
+    except Exception as e:
+        logger.error("pkexec не запустился: %s", e)
+        return False
+    logger.info("pkexec запущен, дочерний процесс стартует")
+    return True
 
 
 def _join_args(args: list[str]) -> str:
@@ -890,6 +920,57 @@ def apply_transport_compat(config: dict) -> dict:
 
 
 PROXY_INBOUND_PROTOS = frozenset({"socks", "http", "mixed"})
+PROXY_DEFAULT_PORT = 10808
+PROXY_PORT_RANGE = (10808, 10908)
+
+
+def _port_is_free(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+            return True
+    except OSError:
+        return False
+
+
+def pick_proxy_port(preferred: int = PROXY_DEFAULT_PORT) -> int:
+    """Свободный порт для локального прокси.
+
+    На Android 10808 часто занят другим VPN-клиентом, поэтому при конфликте
+    берём следующий свободный из диапазона.
+    """
+    if _port_is_free(preferred):
+        return preferred
+    lo, hi = PROXY_PORT_RANGE
+    for port in range(lo, hi):
+        if port != preferred and _port_is_free(port):
+            return port
+    return preferred
+
+
+def ensure_proxy_inbound(config: dict, port: int | None = None) -> dict:
+    """Гарантирует наличие локального mixed-инбаунда.
+
+    Некоторые конфиги (и тестовые провайдеры) приходят без socks/http/mixed
+    инбаундов — тогда ядру нечего слушать и UI не может подключиться.
+    """
+    for ib in config.get("inbounds") or []:
+        if (ib.get("protocol") or "").lower() in PROXY_INBOUND_PROTOS:
+            return config
+    if port is None:
+        port = pick_proxy_port()
+    config.setdefault("inbounds", []).append({
+        "tag": "obxod-proxy-in",
+        "listen": "127.0.0.1",
+        "port": port,
+        "protocol": "mixed",
+        "settings": {"auth": "noauth", "udp": True},
+        "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]},
+    })
+    return config
 
 
 def apply_proxy_security(

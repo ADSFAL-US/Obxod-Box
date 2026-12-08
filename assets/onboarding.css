@@ -23,6 +23,9 @@
   --ob-cube-face: clamp(120px, 24vw, 240px);
   --ob-cube-pad: clamp(14px, 2.5vw, 24px);
   --ob-cube-total: calc(var(--ob-cube-face) + 2 * var(--ob-cube-pad));
+
+  /* Android: системная панель навигации перекрывает низ окна. */
+  --ob-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* ── Каркас оверлея ─────────────────────────────────────────────── */
@@ -575,7 +578,7 @@ body.onboarding-leaving .ob-root {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--ob-safe-bottom);
   height: 76px;
   display: flex;
   align-items: center;
@@ -759,7 +762,7 @@ body.ui-reveal .toggle-wrapper {
 @media (max-width: 760px) {
   .ob-root { grid-template-columns: 1fr; grid-template-rows: 1fr; }
   .ob-visual { display: none; }
-  .ob-text { padding-bottom: 88px; }
+  .ob-text { padding-bottom: calc(88px + var(--ob-safe-bottom)); }
 
   body.onboarding .face-area {
     left: 50%;

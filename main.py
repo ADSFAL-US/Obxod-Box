@@ -12,16 +12,12 @@ _APP_DIR = Path(__file__).resolve().parent
 if str(_APP_DIR) not in sys.path:
     sys.path.insert(0, str(_APP_DIR))
 
-_LOG_DIR = _APP_DIR / "logs"
-_LOG_DIR.mkdir(parents=True, exist_ok=True)
-
+# Файловый лог и faulthandler добавляются в App.startup: на Android каталог
+# логов доступен только после создания toga.App (app.paths).
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[
-        logging.FileHandler(_LOG_DIR / "app.log", encoding="utf-8"),
-        logging.StreamHandler(),
-    ],
+    handlers=[logging.StreamHandler()],
 )
 logger = logging.getLogger(__name__)
 
@@ -40,13 +36,6 @@ logger.info(
     sys.argv[1:],
 )
 
-# В silent-режиме (pythonw) stderr нет — падение нативного кода иначе не увидеть.
-try:
-    _FAULT_FILE = (_LOG_DIR / "fault.log").open("a", encoding="utf-8")
-    faulthandler.enable(file=_FAULT_FILE, all_threads=True)
-except Exception as _e:  # pragma: no cover
-    logger.warning("faulthandler не включён: %s", _e)
-
 # ВАЖНО: до импорта toga. Toga загружает CLR при импорте и запоминает
 # выбранный рантайм; чужой DOTNET_ROOT уводит hostfxr на старую установку
 # без нужной версии, и Toga молча откатывается на .NET Framework.
@@ -60,6 +49,7 @@ dotnet_runtime.select_runtime()
 
 import toga  # noqa: E402
 
+import app_paths  # noqa: E402
 import single_instance  # noqa: E402
 from config import Config  # noqa: E402
 from loading_window import LoadingWindow  # noqa: E402
@@ -73,7 +63,12 @@ from net_utils import (  # noqa: E402
     relaunch_as_admin,
     was_elevated_attempt,
 )
-from platform_info import supports_system_tray  # noqa: E402
+from platform_info import (  # noqa: E402
+    Platform,
+    get_platform,
+    is_mobile,
+    supports_system_tray,
+)
 from ui_watchdog import UIWatchdog  # noqa: E402
 
 # Сколько ждём проверку обновления при фоновом старте: при офлайне иконка
@@ -87,11 +82,17 @@ class App(toga.App):
         self.start_in_tray = start_in_tray
 
     def startup(self):
+        app_paths.bind(self)
+        self._setup_file_logging()
         self._main_window_ready = False
         self._finish_task = None
         self._startup_stages_task = None
         self._main_window_wrapper = None
-        self.main_window = None
+        # На Android присваивание None в main_window бросает ValueError
+        # («Apps without main windows are not supported»), поэтому только
+        # на десктопе сбрасываем явно.
+        if not is_mobile():
+            self.main_window = None
         self._watchdog = None
         self._heartbeat_task = None
         self._instance_server = None
@@ -109,11 +110,39 @@ class App(toga.App):
         self._start_instance_server()
         self._start_watchdog()
 
+        if is_mobile():
+            # На Android второе окно невозможно: единственное окно само
+            # сменит загрузочный экран на основной UI. Toga требует, чтобы
+            # main_window был выставлен до конца startup().
+            self._start_main_window(show_loading=True)
+            if self._main_window_wrapper is not None:
+                self.main_window = self._main_window_wrapper.window
+            return
+
         if self.start_in_tray and self._can_start_in_tray():
             logger.info("Фоновый старт: загрузочное окно не нужно")
             self._start_main_window(start_hidden=True)
         else:
             self.loading_window = LoadingWindow(self, self.on_loading_complete)
+
+    def _setup_file_logging(self) -> None:
+        """Файловый лог и faulthandler — после app_paths.bind()."""
+        try:
+            log_dir = app_paths.logs_dir()
+            log_dir.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(log_dir / "app.log", encoding="utf-8")
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+            )
+            logging.getLogger().addHandler(handler)
+        except Exception as e:  # pragma: no cover
+            logger.warning("Файловый лог не включён: %s", e)
+        # В silent-режиме (pythonw) stderr нет — падение нативного кода иначе не увидеть.
+        try:
+            fault_file = (app_paths.logs_dir() / "fault.log").open("a", encoding="utf-8")
+            faulthandler.enable(file=fault_file, all_threads=True)
+        except Exception as e:  # pragma: no cover
+            logger.warning("faulthandler не включён: %s", e)
 
     def _write_xray_snapshot(self) -> None:
         """Снимок версий ядра, которым собран этот клиент.
@@ -141,11 +170,10 @@ class App(toga.App):
             logger.info("Фоновый старт: проверка .NET не удалась: %s", e)
             return False
 
-        app_dir = _APP_DIR
         from net_utils import xray_binary_name
 
-        xray_exe = app_dir / "bin" / xray_binary_name()
-        geo_dir = app_dir / "geo"
+        xray_exe = app_paths.bin_dir() / xray_binary_name()
+        geo_dir = app_paths.geo_dir()
         if not xray_exe.exists():
             logger.info("Фоновый старт: %s отсутствует", xray_exe)
             return False
@@ -201,10 +229,12 @@ class App(toga.App):
             logger.info("Фоновый старт: проверка обновления не удалась: %s", e)
         return True
 
-    def _start_main_window(self, start_hidden: bool = False) -> None:
+    def _start_main_window(self, start_hidden: bool = False,
+                           show_loading: bool = False) -> None:
         try:
             self._main_window_wrapper = MainWindow(
-                self, self.on_main_window_ready, start_hidden=start_hidden
+                self, self.on_main_window_ready, start_hidden=start_hidden,
+                show_loading=show_loading,
             )
             self.main_window = self._main_window_wrapper.window
             if start_hidden:
@@ -229,6 +259,8 @@ class App(toga.App):
     # ------------------------------------------------------------------
     def _start_instance_server(self) -> None:
         """Слушает запросы второго запуска: «разверни окно»."""
+        if is_mobile():
+            return
         try:
             self._instance_server = single_instance.InstanceServer(
                 self._restore_from_second_instance
@@ -268,8 +300,14 @@ class App(toga.App):
     # Сторож UI-потока
     # ------------------------------------------------------------------
     def _start_watchdog(self) -> None:
+        if is_mobile():
+            # На Android os._exit(0) убивает процесс без onDestroy.
+            return
         try:
-            self._watchdog = UIWatchdog(_APP_DIR, on_restart=self._watchdog_restart)
+            self._watchdog = UIWatchdog(
+                _APP_DIR, logs_dir=app_paths.logs_dir(),
+                on_restart=self._watchdog_restart,
+            )
             self._watchdog.start()
             self._heartbeat_task = asyncio.create_task(self._heartbeat())
         except Exception as e:
@@ -377,7 +415,12 @@ class App(toga.App):
 
 
 def _ensure_admin() -> None:
-    """На Windows запрашивает UAC через ShellExecuteW(runas)."""
+    """Windows — UAC, Linux — pkexec. Android — ничего."""
+    if is_mobile():
+        return
+    if get_platform() == Platform.LINUX:
+        _ensure_admin_linux()
+        return
     if sys.platform != "win32":
         return
     if is_admin():
@@ -400,6 +443,26 @@ def _ensure_admin() -> None:
 
     logger.warning(
         "UAC отклонён или не удался. "
+        "TUN-режим будет недоступен, PROXY будет работать."
+    )
+
+
+def _ensure_admin_linux() -> None:
+    """Linux: повышение прав через pkexec (перезапуск процесса)."""
+    if is_admin():
+        logger.info("Запуск с правами root")
+        return
+    if was_elevated_attempt():
+        logger.warning(
+            "Повышение прав уже запрашивалось. "
+            "TUN-режим будет недоступен, PROXY будет работать."
+        )
+        return
+    logger.info("Нет прав root — запрашиваю pkexec...")
+    if relaunch_as_admin():
+        sys.exit(0)
+    logger.warning(
+        "pkexec отклонён или недоступен. "
         "TUN-режим будет недоступен, PROXY будет работать."
     )
 
@@ -482,12 +545,19 @@ def main():
 
     start_in_tray = "--tray" in sys.argv[1:]
 
-    if not single_instance.acquire():
+    linux = get_platform() == Platform.LINUX
+    if linux:
+        # Повышение прав перезапускает процесс — до захвата блокировки,
+        # иначе старый и новый процессы подерутся за неё.
+        _ensure_admin()
+
+    if not single_instance.acquire(retries=20 if linux else 0):
         if not _handle_second_instance(start_in_tray):
             return None
     atexit.register(single_instance.release)
 
-    _ensure_admin()
+    if not linux:
+        _ensure_admin()
     return App("Obxod-BOX", "org.obxod.box", start_in_tray=start_in_tray)
 
 

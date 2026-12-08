@@ -7,7 +7,13 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Флаг выставляется здесь, а не через `pkexec env`: pkexec матчит polkit-политику
+# по первому аргументу, и с `env` политика exec.path не применилась бы.
+export OBXOD_ELEVATED=1
+
+# readlink -f: при запуске через симлинк /usr/bin/obxod-box dirname дал бы
+# /usr/bin, и скрипт не нашёл бы runtime/ и main.py.
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 cd "$SCRIPT_DIR"
 
 RUNTIME="$SCRIPT_DIR/runtime"
@@ -71,6 +77,12 @@ PY
 }
 
 ensure_runtime() {
+  # Пакетный рантайм: не трогаем и не переустанавливаем (в /usr/lib это
+  # либо ошибка, либо, под root, снос пакетного рантайма).
+  if [[ -f "$RUNTIME/.packaged" ]]; then
+    return 0
+  fi
+
   # Уже готово?
   if [[ -x "$PY" ]] && "$PY" -c "import toga, psutil" 2>/dev/null; then
     sync_requirements
@@ -153,7 +165,8 @@ if [[ "$DEBUG" == "1" ]]; then
   log "DEBUG: запуск с консолью"
   exec "$PY" "$SCRIPT_DIR/main.py"
 else
-  mkdir -p "$SCRIPT_DIR/logs"
+  LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/obxod-box/logs"
+  mkdir -p "$LOG_DIR"
   exec "$PY" "$SCRIPT_DIR/main.py" \
-    >>"$SCRIPT_DIR/logs/startup.log" 2>&1
+    >>"$LOG_DIR/startup.log" 2>&1
 fi

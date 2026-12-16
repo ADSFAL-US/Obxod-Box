@@ -558,7 +558,23 @@ def main():
 
     if not linux:
         _ensure_admin()
-    return App("Obxod-BOX", "org.obxod.box", start_in_tray=start_in_tray)
+    return App(
+        "Obxod-BOX",
+        "org.obxod.box",
+        icon=_app_icon(),
+        start_in_tray=start_in_tray,
+    )
+
+
+def _app_icon():
+    """Иконка приложения: .ico на Windows, .png на остальных платформах."""
+    assets = _APP_DIR / "assets"
+    candidates = ("icon.ico", "icon.png") if sys.platform == "win32" else ("icon.png", "icon.ico")
+    for name in candidates:
+        path = assets / name
+        if path.exists():
+            return path
+    return None
 
 
 if __name__ == "__main__":

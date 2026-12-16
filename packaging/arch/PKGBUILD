@@ -21,8 +21,10 @@ package() {
   ln -s /usr/lib/obxod-box/start.sh "$pkgdir/usr/bin/obxod-box"
   install -Dm644 "$startdir/obxod-box.desktop" \
       "$pkgdir/usr/share/applications/obxod-box.desktop"
-  install -Dm644 "$startdir/obxod-box.png" \
-      "$pkgdir/usr/share/icons/hicolor/256x256/apps/obxod-box.png"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$startdir/hicolor/${size}x${size}/apps/obxod-box.png" \
+        "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/obxod-box.png"
+  done
   install -Dm644 "$startdir/org.obxod.box.policy" \
       "$pkgdir/usr/share/polkit-1/actions/org.obxod.box.policy"
 }

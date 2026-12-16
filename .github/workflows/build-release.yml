@@ -257,7 +257,7 @@ jobs:
           ROOT="pkg/obxod-box"
           mkdir -p "$ROOT/usr/lib/obxod-box" "$ROOT/usr/bin" \
             "$ROOT/usr/share/applications" \
-            "$ROOT/usr/share/icons/hicolor/256x256/apps" \
+            "$ROOT/usr/share/icons/hicolor" \
             "$ROOT/usr/share/polkit-1/actions" "$ROOT/DEBIAN"
 
           rsync -a --exclude '.git' --exclude 'build' --exclude 'build-bundle' \
@@ -270,7 +270,11 @@ jobs:
 
           ln -s /usr/lib/obxod-box/start.sh "$ROOT/usr/bin/obxod-box"
           cp packaging/linux/obxod-box.desktop "$ROOT/usr/share/applications/"
-          cp assets/logo500x500.png "$ROOT/usr/share/icons/hicolor/256x256/apps/obxod-box.png"
+          for size in 16 24 32 48 64 128 256 512; do
+            mkdir -p "$ROOT/usr/share/icons/hicolor/${size}x${size}/apps"
+            cp "assets/icons/hicolor/${size}x${size}/apps/obxod-box.png" \
+              "$ROOT/usr/share/icons/hicolor/${size}x${size}/apps/obxod-box.png"
+          done
           cp packaging/linux/org.obxod.box.policy "$ROOT/usr/share/polkit-1/actions/"
 
           sed "s/^Version: .*/Version: $VERSION/" \
@@ -329,7 +333,7 @@ jobs:
           chmod +x /src/packaging/arch/app/start.sh
           cp /src/packaging/linux/obxod-box.desktop /src/packaging/arch/
           cp /src/packaging/linux/org.obxod.box.policy /src/packaging/arch/
-          cp /src/assets/logo500x500.png /src/packaging/arch/obxod-box.png
+          cp -a /src/assets/icons/hicolor /src/packaging/arch/hicolor
           sed -i "s/^pkgver=.*/pkgver=${{ needs.version.outputs.new_version }}/" \
             /src/packaging/arch/PKGBUILD
           chown -R builder:builder /src/packaging/arch

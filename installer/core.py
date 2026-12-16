@@ -548,6 +548,7 @@ class ObxodBoxInstaller:
             return
 
         # Use cmd.exe /c to run the batch file properly
+        icon_path = work_dir / "assets" / "icon.ico"
         comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
 
         ps_script = f"""
@@ -555,6 +556,7 @@ $WshShell = New-Object -ComObject WScript.Shell
 $targetPath = "{comspec}"
 $arguments = '/c ""{start_bat}""'
 $workDir = "{work_dir}"
+$iconPath = "{icon_path}"
 $name = "{name}"
 """
 
@@ -565,6 +567,7 @@ $shortcut = $WshShell.CreateShortcut("$desktop\\$name.lnk")
 $shortcut.TargetPath = $targetPath
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $workDir
+if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Description = "Obxod-BOX VPN Client"
 $shortcut.Save()
 """
@@ -578,6 +581,7 @@ $shortcut = $WshShell.CreateShortcut("$appFolder\\$name.lnk")
 $shortcut.TargetPath = $targetPath
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $workDir
+if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Description = "Obxod-BOX VPN Client"
 $shortcut.Save()
 """
@@ -644,7 +648,7 @@ $shortcut.Save()
             winreg.SetValueEx(uninstall_key, "UninstallString", 0, winreg.REG_SZ,
                             f'"{self.install_path / self.UNINSTALLER_NAME}"')
             winreg.SetValueEx(uninstall_key, "DisplayIcon", 0, winreg.REG_SZ,
-                            str(self.install_path / self.EXECUTABLE_NAME))
+                            str(self.install_path / "assets" / "icon.ico"))
             winreg.SetValueEx(uninstall_key, "Publisher", 0, winreg.REG_SZ, "Obxod-BOX Team")
             winreg.SetValueEx(uninstall_key, "DisplayVersion", 0, winreg.REG_SZ, "1.0.0")
             winreg.SetValueEx(uninstall_key, "NoModify", 0, winreg.REG_DWORD, 1)

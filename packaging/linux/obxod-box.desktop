@@ -4,4 +4,5 @@ Name=Obxod-BOX
 Exec=/usr/bin/obxod-box
 Icon=obxod-box
 Terminal=false
+StartupWMClass=obxod-box
 Categories=Network;

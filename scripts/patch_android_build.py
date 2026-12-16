@@ -7,7 +7,8 @@ Briefcase не переносит `android { packagingOptions { ... } }` из
    exec из nativeLibraryDir невозможен).
 2. res/values/colors.xml — тёмный фон первого кадра.
 3. res/drawable/splash_screen_background.xml — тёмный splash.
-4. jniLibs/<abi>/libxray_*.so — встроенные ядра Xray.
+4. res/mipmap-* — иконки приложения (ic_launcher, adaptive, splash).
+5. jniLibs/<abi>/libxray_*.so — встроенные ядра Xray.
 
 Запуск: python scripts/patch_android_build.py <gradle-app-dir>
 """

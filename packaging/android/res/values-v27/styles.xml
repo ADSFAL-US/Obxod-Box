@@ -1,0 +1,8 @@
+<resources>
+    <!-- API 27+: явно говорим системе, что системные панели тёмные.
+         Без этого на некоторых прошивках снизу появляется светлая полоса. -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

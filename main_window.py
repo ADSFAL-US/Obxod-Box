@@ -468,15 +468,13 @@ class MainWindow:
             logger.info("System tray not supported on %s", get_platform().value)
             return
 
+        # Трей: компактная иконка, а не полноразмерный логотип.
         assets = app_paths.assets_dir()
         icon_path = assets / "icon.ico"
         if not icon_path.exists():
-            # Linux/macOS: png логотип
-            for candidate in ("logo500x500.png", "icon.png", "logo.png"):
-                p = assets / candidate
-                if p.exists():
-                    icon_path = p
-                    break
+            icon_path = assets / "icon.png"
+        if not icon_path.exists():
+            icon_path = assets / "logo500x500.png"
         callbacks = TrayCallbacks(
             on_open=lambda: self._ui_deferred(self._restore_from_tray),
             on_exit=lambda: self._ui_deferred(self._exit_from_tray),

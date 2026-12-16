@@ -3136,6 +3136,36 @@
     function closeProxyWarning() {
       document.getElementById('proxyWarningModal').style.display = 'none';
     }
+    // Тряска телефона закрывает верхнее информационное/предупреждающее окно.
+    window.obxodDismissWarning = function() {
+      const notice = document.getElementById('noticeModal');
+      if (notice && getComputedStyle(notice).display !== 'none') {
+        closeNotice();
+        return true;
+      }
+      const proxy = document.getElementById('proxyWarningModal');
+      if (proxy && getComputedStyle(proxy).display !== 'none') {
+        cancelProxyWarning();
+        return true;
+      }
+      const diag = document.getElementById('diagModal');
+      if (diag && getComputedStyle(diag).display !== 'none') {
+        window.closeDiagnostics();
+        return true;
+      }
+      const coreChoice = document.getElementById('coreChoiceModal');
+      if (coreChoice && getComputedStyle(coreChoice).display !== 'none') {
+        resolveCoreChoice('keep');
+        return true;
+      }
+      const importModal = document.getElementById('importModal');
+      if (importModal && getComputedStyle(importModal).display !== 'none') {
+        closeImportModal();
+        return true;
+      }
+      return false;
+    };
+
 
     function cancelProxyWarning() {
       closeProxyWarning();

@@ -21,6 +21,7 @@ from toga.style import Pack
 
 import android_vpn
 import android_back
+import android_shake
 import app_paths
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
@@ -233,6 +234,7 @@ class MainWindow:
         self._diagnostics_generation = 0
         self._vpn_notify_task: asyncio.Task | None = None
         android_back.set_handler(self._handle_back)
+        self._shake_detector: android_shake.ShakeDetector | None = None
         self._last_diagnostics: dict = {}
         self._diagnostics_pids: dict[int, str] = {}
 
@@ -346,6 +348,11 @@ class MainWindow:
             logger.debug("__init__: %s", exc)
 
         self._install_size_guard()
+        try:
+            self.window.on_show = self._on_window_show
+            self.window.on_hide = self._on_window_hide
+        except Exception as exc:
+            logger.debug("window lifecycle handlers: %s", exc)
         self.window.on_close = self._toga_on_close
 
         self.webview = toga.WebView(
@@ -491,6 +498,38 @@ class MainWindow:
             return
         self._background_tasks_started = True
         asyncio.create_task(self._bootstrap())
+        if is_mobile():
+            self._start_shake_detector()
+    def _on_window_show(self, *args, **kwargs) -> None:
+        if is_mobile():
+            self._start_shake_detector()
+
+    def _on_window_hide(self, *args, **kwargs) -> None:
+        if is_mobile():
+            self._stop_shake_detector()
+    def _start_shake_detector(self) -> None:
+        if not is_mobile() or self._shake_detector is not None:
+            return
+        try:
+            detector = android_shake.ShakeDetector(self._on_shake)
+            if detector.start():
+                self._shake_detector = detector
+        except Exception as e:
+            logger.debug("shake detector start: %s", e)
+
+    def _stop_shake_detector(self) -> None:
+        detector = self._shake_detector
+        self._shake_detector = None
+        if detector is not None:
+            try:
+                detector.stop()
+            except Exception as e:
+                logger.debug("shake detector stop: %s", e)
+
+    def _on_shake(self) -> None:
+        self._schedule_js(
+            "window.obxodDismissWarning && window.obxodDismissWarning();"
+        )
         asyncio.create_task(self._xray_status_poller())
 
     # ------------------------------------------------------------------
@@ -640,6 +679,7 @@ class MainWindow:
 
     def prepare_for_exit(self) -> None:
         """Вызвать перед реальным выходом (dispose tray, stop xray)."""
+        self._stop_shake_detector()
         self._stop_shake_detector()
         self._user_requested_exit = True
         self._dispose_tray()

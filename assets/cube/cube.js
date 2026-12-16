@@ -65,6 +65,22 @@
   const target = { x: 0, y: 0 };
   const current = { x: 0, y: 0 };
   let rafId = null;
+  // Взгляд в нейтрали — rAF-цикл спит, чтобы не крутить 120 Гц впустую.
+  let idleSleeping = false;
+  // Настройки открыты — кадр статичный, цикл тоже спит.
+  let staticMode = false;
+  const IDLE_EPS = 0.002;
+
+  // На тач-устройствах «курсора» нет: WebView присылает синтетические
+  // mousemove с последней точки касания, и взгляд живёт своей жизнью.
+  // Вместо этого ищем ближайший палец в квадрате вокруг куба.
+  const TOUCH_MODE = (function () {
+    try {
+      return !!(global.matchMedia && global.matchMedia("(pointer: coarse)").matches);
+    } catch (e) {
+      return false;
+    }
+  })();
   let idleRunning = false;
 
   function $(sel, root) {
@@ -134,6 +150,12 @@
 
     // idle tracking
     document.body.addEventListener("mousemove", onPointerMove);
+    if (TOUCH_MODE) {
+      document.addEventListener("touchstart", onTouchLook, { passive: true });
+      document.addEventListener("touchmove", onTouchLook, { passive: true });
+      document.addEventListener("touchend", onTouchLook, { passive: true });
+      document.addEventListener("touchcancel", onTouchLook, { passive: true });
+    }
     document.body.addEventListener("mouseleave", resetPointer);
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) stopIdle();
@@ -147,6 +169,10 @@
   }
 
   function onPointerMove(event) {
+    // На тач-устройствах mousemove — синтетика от последнего касания.
+    // Взглядом управляет onTouchLook. Исключение — сценарный взгляд
+    // онбординга: он помечает свои события флагом __obxodSynthetic.
+    if (TOUCH_MODE && !event.__obxodSynthetic) return;
     if (!ctx) return;
     // Точка привязки взгляда — центр куба, а не окна:
     // куб может быть смещён (например, при открытых настройках).
@@ -157,6 +183,87 @@
     const halfW = Math.max(1, (document.documentElement.clientWidth || global.innerWidth) / 2);
     const halfH = Math.max(1, (document.documentElement.clientHeight || global.innerHeight) / 2);
     target.x = clamp((event.clientX - cx) / halfW, -1, 1);
+    wakeIdle();
+  }
+
+  /**
+   * Тач-режим: ищем ближайший палец в зоне вокруг куба.
+   * Зона — всё свободное место над селекторами: от верха экрана до
+   * верхней кромки .pickers, на всю ширину. Нет пальцев в зоне —
+   * взгляд возвращается в нейтраль.
+   */
+  function touchZone() {
+    const rect = (ctx.root || ctx.container).getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const vw = document.documentElement.clientWidth || global.innerWidth;
+    const vh = document.documentElement.clientHeight || global.innerHeight;
+
+    let top = 0;
+    let bottom = vh;
+    // Нижняя граница — верх селекторов: они не должны «притягивать»
+    // взгляд, когда пользователь листает список.
+    const pickers = document.querySelector(".pickers");
+    if (pickers) {
+      const pr = pickers.getBoundingClientRect();
+      if (pr.top > cy) bottom = pr.top;
+    }
+    // Верхняя граница — под кнопками шапки, чтобы тапы по меню не двигали взгляд.
+    const header = document.querySelector(".hamburger");
+    if (header) {
+      const hr = header.getBoundingClientRect();
+      if (hr.bottom < cy) top = hr.bottom;
+    }
+
+    return {
+      cx: cx,
+      cy: cy,
+      left: 0,
+      right: vw,
+      top: top,
+      bottom: bottom,
+      halfW: Math.max(1, vw / 2),
+      halfH: Math.max(1, (bottom - top) / 2),
+    };
+  }
+
+  function onTouchLook(event) {
+    if (!ctx) return;
+    const zone = touchZone();
+    const cx = zone.cx;
+    const cy = zone.cy;
+
+    let best = null;
+    let bestDist = Infinity;
+    const touches = (event && event.touches) || [];
+    for (let i = 0; i < touches.length; i++) {
+      const t = touches[i];
+      if (
+        t.clientX < zone.left ||
+        t.clientX > zone.right ||
+        t.clientY < zone.top ||
+        t.clientY > zone.bottom
+      ) {
+        continue;
+      }
+      const dx = t.clientX - cx;
+      const dy = t.clientY - cy;
+      const dist = dx * dx + dy * dy;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = t;
+      }
+    }
+
+    if (!best) {
+      target.x = 0;
+      target.y = 0;
+      wakeIdle();
+      return;
+    }
+    target.x = clamp((best.clientX - cx) / zone.halfW, -1, 1);
+    target.y = clamp((best.clientY - cy) / zone.halfH, -1, 1);
+    wakeIdle();
     target.y = clamp((event.clientY - cy) / halfH, -1, 1);
   }
 
@@ -167,26 +274,51 @@
   /** Сброс взгляда в нейтраль (после смещения куба). */
   function resetLook() {
     target.x = 0;
+    wakeIdle();
     target.y = 0;
   }
 
   function resetPointer() {
     target.x = 0;
+    wakeIdle();
     target.y = 0;
   }
 
   function tickIdle() {
     if (!idleRunning || !ctx) return;
     current.x += (target.x - current.x) * 0.12;
+    const settled =
+      Math.abs(target.x - current.x) < IDLE_EPS &&
+      Math.abs(target.y - current.y) < IDLE_EPS;
+    if (settled) {
+      // Догнали цель — фиксируем точное значение и засыпаем.
+      // Иначе rAF крутится на 120 Гц ради нулевого смещения и жрёт батарею.
+      current.x = target.x;
+      current.y = target.y;
+    }
     current.y += (target.y - current.y) * 0.12;
     ctx.container.style.setProperty("--cube-x", current.x * 4 + "px");
     ctx.container.style.setProperty("--cube-y", current.y * 4 + "px");
     ctx.eyes.forEach(function (eye) {
       eye.style.setProperty("--eye-x", current.x * 11 + "px");
       eye.style.setProperty("--eye-y", current.y * 11 + "px");
+    if (settled) {
+      idleSleeping = true;
+      rafId = null;
+      return;
+    }
     });
-    rafId = global.requestAnimationFrame(tickIdle);
+    idleSleeping = false;
+    if (staticMode) return;
+    if (rafId === null) rafId = global.requestAnimationFrame(tickIdle);
   }
+  /** Разбудить rAF-цикл, если он уснул в нейтрали. */
+  function wakeIdle() {
+    if (!idleRunning || staticMode || !idleSleeping) return;
+    idleSleeping = false;
+    if (rafId === null) rafId = global.requestAnimationFrame(tickIdle);
+  }
+
 
   function startIdle() {
     if (idleRunning) return;
@@ -195,12 +327,25 @@
   }
 
   function stopIdle() {
+    idleSleeping = false;
     idleRunning = false;
     if (rafId !== null) {
       global.cancelAnimationFrame(rafId);
       rafId = null;
     }
   }
+  /**
+   * Статичный режим (открытые настройки): кадр не меняется,
+   * поэтому rAF-цикл полностью останавливаем.
+   */
+  function setStaticMode(on) {
+    const next = !!on;
+    if (staticMode === next) return;
+    staticMode = next;
+    if (staticMode) stopIdle();
+    else startIdle();
+  }
+
 
   function clearAccentClasses() {
     if (!ctx) return;
@@ -490,6 +635,7 @@
     play: play,
     stopAccent: stopAccent,
     registerAnimation: registerAnimation,
+    setStaticMode: setStaticMode,
     setWindowVisible: setWindowVisible,
     setBusy: setBusy,
     isBusy: isBusy,

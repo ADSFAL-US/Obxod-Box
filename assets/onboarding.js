@@ -110,6 +110,16 @@
 
   function installCursorZone() {
     zoneEl = document.getElementById("cube-root");
+    // На тач-устройствах курсора нет — зона реакции на мышь не нужна,
+    // взглядом управляет cube.js по касаниям.
+    var coarse = false;
+    try {
+      coarse = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    } catch (e) {
+      coarse = false;
+    }
+    if (coarse) return;
+
 
     document.addEventListener("mousemove", function (e) {
       if (e.__obxodSynthetic) return;

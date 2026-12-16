@@ -2705,6 +2705,10 @@
       root.classList.remove('full');
       root.classList.add('open');
       document.body.classList.add('settings-open');
+      // Настройки — статичный кадр: гасим rAF-цикл куба (батарея на 120 Гц).
+      if (window.ObxodCube && window.ObxodCube.setStaticMode) {
+        window.ObxodCube.setStaticMode(true);
+      }
       refreshCubeAnchor();
     }
     function closeSettings() {
@@ -2712,6 +2716,9 @@
       if (!root) return;
       root.classList.remove('open', 'full');
       document.body.classList.remove('settings-open');
+      if (window.ObxodCube && window.ObxodCube.setStaticMode) {
+        window.ObxodCube.setStaticMode(false);
+      }
       refreshCubeAnchor();
     }
     function openFullSettings() {

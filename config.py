@@ -78,6 +78,14 @@ DEFAULTS: dict[str, Any] = {
     # ── просьба поставить звезду на GitHub ──
     # Показывается один раз при первом подключении; «Не сейчас» ставит флаг.
     "star_prompt_dismissed": False,
+    # ── локальный debug-сервер для MCP-агента ──
+    # Порт намеренно запоминающийся: 0xB0D (2831).
+    "debug_enabled": True,
+    "debug_port": 2831,
+    # Список выданных доступов: [{id, name, token, expires_at, created_at}]
+    "debug_grants": [],
+    # Долговременные сессии MCP: [{username, token, created_at}]
+    "debug_sessions": [],
     "onboarding_completed": False,
 }
 
@@ -103,6 +111,7 @@ class Config:
                 merged[key] = file_data[key]
 
         self._validate(merged)
+        need_save = self._ensure_debug_config(merged) or need_save
         need_save = self._ensure_proxy_credentials(merged)
         self._data = merged
         if need_save:
@@ -195,4 +204,32 @@ class Config:
         password = self._generate_proxy_password()
         self._data["proxy_password"] = password
         self.save()
+
+    def _ensure_debug_config(self, data: dict[str, Any]) -> bool:
+        """Гарантирует корректные настройки debug-сервера."""
+        changed = False
+        port = data.get("debug_port")
+        if not isinstance(port, int) or not (1024 <= port <= 65535):
+            data["debug_port"] = DEFAULTS["debug_port"]
+            changed = True
+        if not isinstance(data.get("debug_enabled"), bool):
+            data["debug_enabled"] = DEFAULTS["debug_enabled"]
+            changed = True
+        grants = data.get("debug_grants")
+        if not isinstance(grants, list):
+            data["debug_grants"] = []
+            changed = True
+        sessions = data.get("debug_sessions")
+        if not isinstance(sessions, list):
+            data["debug_sessions"] = []
+            changed = True
+        else:
+            clean = [
+                s for s in sessions
+                if isinstance(s, dict) and s.get("token") and s.get("username")
+            ]
+            if len(clean) != len(sessions):
+                data["debug_sessions"] = clean
+                changed = True
+        return changed
         return password

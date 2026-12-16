@@ -931,6 +931,26 @@ PROXY_INBOUND_PROTOS = frozenset({"socks", "http", "mixed"})
 PROXY_DEFAULT_PORT = 10808
 PROXY_PORT_RANGE = (10808, 10908)
 
+def local_ipv4() -> str:
+    """LAN-адрес устройства (для инструкции MCP-агенту).
+
+    UDP-connect не отправляет пакеты, но заставляет ОС выбрать исходящий
+    интерфейс. Без сети возвращаем 127.0.0.1.
+    """
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            s.connect(("8.8.8.8", 80))
+            addr = s.getsockname()[0]
+            if addr and not addr.startswith("0."):
+                return addr
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
 
 def _port_is_free(port: int) -> bool:
     import socket

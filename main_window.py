@@ -12,7 +12,7 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import toga
 from toga.colors import rgb
@@ -22,11 +22,12 @@ from toga.style import Pack
 import android_vpn
 import android_back
 import android_shake
+import debug_server
 import app_paths
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
 from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
-from net_utils import is_admin
+from net_utils import is_admin, local_ipv4
 from platform_info import (
     get_platform,
     is_mobile,
@@ -239,6 +240,12 @@ class MainWindow:
         self._vpn_notify_task: asyncio.Task | None = None
         android_back.set_handler(self._handle_back)
         self._shake_detector: android_shake.ShakeDetector | None = None
+        self._settings_open = False
+        self._debug_server: debug_server.DebugServer | None = None
+        self._debug_pending: dict[str, dict] = {}
+        self._debug_grants: list[dict] = []
+        self._debug_sessions: list[dict] = []
+        self._debug_session_pending: dict[str, dict] = {}
         self._last_diagnostics: dict = {}
         self._diagnostics_pids: dict[int, str] = {}
 
@@ -319,6 +326,8 @@ class MainWindow:
             "subscription_auto_update_enabled": lambda v: isinstance(v, bool),
             "ping_on_startup": lambda v: isinstance(v, bool),
             "ping_after_subscription_update": lambda v: isinstance(v, bool),
+            "debug_enabled": lambda v: isinstance(v, bool),
+            "debug_port": lambda v: isinstance(v, int) and 1024 <= v <= 65535,
             "routing_enabled": lambda v: isinstance(v, bool),
         }
 
@@ -534,6 +543,768 @@ class MainWindow:
         self._schedule_js(
             "window.obxodDismissWarning && window.obxodDismissWarning();"
         )
+        self._start_debug_server()
+        asyncio.create_task(self._secure_window_loop())
+    async def _secure_window_loop(self) -> None:
+        """FLAG_SECURE, пока открыты настройки MCP или окно подтверждения.
+
+        Агент с доступом к WebView не должен иметь возможности подсмотреть
+        или сам ввести код/подтвердить доступ: окно с промптом закрывается
+        от скриншотов и записи экрана, а при выключенном экране промпт
+        не показывается вовсе.
+        """
+        from platform_info import is_mobile
+
+        if not is_mobile():
+            return
+        last: bool | None = None
+        try:
+            while True:
+                secure = bool(self._settings_open) or bool(self._debug_pending) or bool(
+                    self._debug_session_pending
+                )
+                if secure != last:
+                    android_vpn.set_secure(secure)
+                    last = secure
+                await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            return
+    # ------------------------------------------------------------------
+    # Debug-сервер для MCP-агента
+    # ------------------------------------------------------------------
+    def _start_debug_server(self) -> None:
+        if not self.config.get("debug_enabled", True):
+            return
+        if self._debug_server is not None and self._debug_server.running:
+            return
+        port = int(self.config.get("debug_port", debug_server.DEFAULT_PORT))
+        self._debug_grants = [
+            dict(g) for g in (self.config.get("debug_grants") or [])
+            if isinstance(g, dict)
+        ]
+        self._debug_sessions = [
+            dict(s) for s in (self.config.get("debug_sessions") or [])
+            if isinstance(s, dict)
+        ]
+        handlers = debug_server.DebugHandlers(
+            status=self._debug_status,
+            stats=self._debug_stats,
+            logs=self._debug_logs,
+            eval_js=self._debug_eval_js,
+            dispatch=self._debug_dispatch,
+            update_setting=self._debug_update_setting,
+            log=self._debug_log,
+            request_access=self._debug_request_access,
+            validate_access=self._debug_validate_access,
+            list_grants=self._debug_list_grants,
+            revoke_grant=self._debug_revoke_grant,
+            session_request=self._debug_session_request,
+            session_wait=self._debug_session_wait,
+            files_list=self._debug_files_list,
+            files_read=self._debug_files_read,
+            files_write=self._debug_files_write,
+            files_delete=self._debug_files_delete,
+            routing_list=self._debug_routing_list,
+            routing_activate=self._debug_routing_activate,
+            routing_validate=self._debug_routing_validate,
+            routing_decide=self._debug_routing_decide,
+            runtime_config=self._debug_runtime_config,
+            geo_categories=self._debug_geo_categories,
+            settings=self._debug_settings,
+            action=self._debug_action,
+            probe=self._debug_probe,
+            refresh_ui=self._debug_refresh_ui,
+        )
+        server = debug_server.DebugServer(port, handlers)
+        if server.start():
+            self._debug_server = server
+            logger.info("Debug-сервер слушает 127.0.0.1:%d", port)
+        else:
+            logger.warning("Debug-сервер не запущен (порт %d занят?)", port)
+
+    def _stop_debug_server(self) -> None:
+        server = self._debug_server
+        self._debug_server = None
+        if server is not None:
+            server.stop()
+
+    def _debug_run_coro(self, coro, timeout: float = 10.0):
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("main loop недоступен")
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result(timeout=timeout)
+
+    def _debug_status(self) -> dict:
+        running = self.xray_manager.is_running
+        return {
+            "platform": get_platform().value,
+            "version": APP_VERSION,
+            "xray_status": self.xray_manager.status,
+            "xray_message": self.xray_manager.status_message,
+            "xray_running": bool(running),
+            "want_xray_running": bool(self._want_xray_running),
+            "network_ok": bool(self._network_ok),
+            "network": {
+                "iface": self._network_watcher.state.iface,
+                "is_up": self._network_watcher.state.is_up,
+            },
+            "mode": self.config.mode,
+            "active_provider": self.config.get("active_provider"),
+            "active_config_id": self.config.get("active_config_id"),
+            "settings_open": bool(self._settings_open),
+            "vpn": {
+                "alive": android_vpn.is_alive(),
+                "established": android_vpn.is_established(),
+                "tun_fd": android_vpn.tun_fd(),
+            } if is_mobile() else None,
+        }
+
+    def _debug_stats(self) -> dict:
+        up, down = self.xray_manager.query_traffic()
+        return {
+            "traffic": {"up": up, "down": down},
+            "diagnostics": self._last_diagnostics,
+            "network": {
+                "iface": self._network_watcher.state.iface,
+                "is_up": self._network_watcher.state.is_up,
+            },
+        }
+
+    def _debug_logs(self, source: str, lines: int) -> dict:
+        lines = max(1, min(2000, int(lines)))
+        if source == "xray":
+            path = self.xray_manager.log_file
+        elif source == "supervisor":
+            path = self.xray_manager.supervisor_log_file
+        else:
+            path = app_paths.logs_dir() / "app.log"
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as e:
+            return {"source": source, "lines": [], "error": str(e)}
+        tail = text.splitlines()[-lines:]
+        return {"source": source, "lines": tail, "size": len(text)}
+
+    def _debug_eval_js(self, js: str):
+        return self._debug_run_coro(self._eval_js(js), timeout=10.0)
+
+    def _debug_dispatch(self, msg: dict) -> None:
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("main loop недоступен")
+        loop.call_soon_threadsafe(self._dispatch_web_message, msg)
+
+    def _debug_update_setting(self, key: str, value) -> dict:
+        self._debug_run_coro(self._handle_update_setting(key, value), timeout=15.0)
+        self._debug_schedule_push_settings()
+        return {"ok": True, "key": key, "value": self.config.get(key)}
+
+    # ------------------------------------------------------------------
+    # Debug: файлы конфигурации
+    # ------------------------------------------------------------------
+    _FILES_MAX_BYTES = 512 * 1024
+
+    def _debug_resolve(self, rel: str) -> Path:
+        """Путь внутри config_dir; выход за его пределы запрещён."""
+        root = app_paths.config_dir().resolve()
+        rel = (rel or "").strip().replace("\\", "/").lstrip("/")
+        target = (root / rel).resolve() if rel else root
+        if target != root and root not in target.parents:
+            raise ValueError("path вне каталога конфигурации")
+        return target
+
+    def _debug_files_list(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.exists():
+            raise FileNotFoundError(f"нет такого пути: {rel}")
+        root = app_paths.config_dir().resolve()
+        entries = []
+        if target.is_dir():
+            for item in sorted(target.iterdir()):
+                try:
+                    stat = item.stat()
+                except OSError:
+                    continue
+                entries.append({
+                    "path": str(item.relative_to(root)).replace("\\", "/"),
+                    "name": item.name,
+                    "dir": item.is_dir(),
+                    "size": stat.st_size if item.is_file() else None,
+                    "mtime": int(stat.st_mtime),
+                })
+        else:
+            stat = target.stat()
+            entries.append({
+                "path": str(target.relative_to(root)).replace("\\", "/"),
+                "name": target.name,
+                "dir": False,
+                "size": stat.st_size,
+                "mtime": int(stat.st_mtime),
+            })
+        return {"ok": True, "path": rel, "entries": entries}
+
+    def _debug_files_read(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.is_file():
+            raise FileNotFoundError(f"нет такого файла: {rel}")
+        size = target.stat().st_size
+        if size > self._FILES_MAX_BYTES:
+            raise ValueError(f"файл больше {self._FILES_MAX_BYTES} байт")
+        text = target.read_text(encoding="utf-8", errors="replace")
+        return {"ok": True, "path": rel, "size": size, "content": text}
+
+    def _debug_files_write(self, rel: str, content: str) -> dict:
+        target = self._debug_resolve(rel)
+        if target == app_paths.config_dir().resolve():
+            raise ValueError("нельзя перезаписать каталог")
+        if target.suffix.lower() == ".json":
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"невалидный JSON: {e}") from e
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        logger.info("MCP: записан файл %s", target)
+        return {"ok": True, "path": rel, "size": target.stat().st_size}
+
+    def _debug_files_delete(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.is_file():
+            raise FileNotFoundError(f"нет такого файла: {rel}")
+        target.unlink()
+        logger.info("MCP: удалён файл %s", target)
+        return {"ok": True, "path": rel, "deleted": True}
+
+    # ------------------------------------------------------------------
+    # Debug: маршрутизация
+    # ------------------------------------------------------------------
+    def _debug_geo(self) -> dict:
+        import geo_index
+
+        return geo_index.categories(app_paths.geo_dir() / "geosite.dat")
+
+    def _debug_routing_list(self) -> dict:
+        import routing_store
+
+        routing_dir = app_paths.routing_dir()
+        geo = self._debug_geo()
+        sets = []
+        for item in self._list_routing_sets():
+            entry = dict(item)
+            try:
+                preset = routing_store.read_preset(routing_dir, item["name"])
+                check = routing_store.validate_preset(preset, geo)
+                entry["rules"] = check["rules"]
+                entry["valid"] = check["ok"]
+                entry["warnings"] = check["warnings"]
+                entry["errors"] = check["errors"]
+            except routing_store.PresetError as e:
+                entry["valid"] = False
+                entry["errors"] = [str(e)]
+            sets.append(entry)
+        return {
+            "ok": True,
+            "dir": str(routing_dir),
+            "active": self.config.get("routing_set"),
+            "enabled": bool(self.config.get("routing_enabled", True)),
+            "sets": sets,
+            "geo_categories": len(geo),
+        }
+
+    def _debug_routing_activate(self, name: str) -> dict:
+        import routing_store
+
+        routing_dir = app_paths.routing_dir()
+        preset = routing_store.read_preset(routing_dir, name)
+        check = routing_store.validate_preset(preset, self._debug_geo())
+        if not check["ok"]:
+            return {"ok": False, "error": "пресет невалиден", **check}
+
+        self.config.set("routing_set", name)
+        self.config.set("routing_enabled", True)
+        self.config.save()
+        logger.info("MCP: активирован пресет %r", name)
+
+        running = self.xray_manager.is_running
+        if running:
+            self._debug_run_coro(
+                self._restart_xray_after_routing_change(), timeout=60.0
+            )
+        self._debug_run_coro(self._push_routing_sets(), timeout=15.0)
+        return {
+            "ok": True,
+            "active": name,
+            "restarted": bool(running),
+            "warnings": check["warnings"],
+        }
+
+    def _debug_routing_validate(
+        self, name: str | None, preset: dict | None
+    ) -> dict:
+        import routing_store
+
+        if preset is None:
+            if not name:
+                raise ValueError("нужен name или preset")
+            preset = routing_store.read_preset(app_paths.routing_dir(), name)
+        result = routing_store.validate_preset(preset, self._debug_geo())
+        return {"ok": True, "name": name, **result}
+
+    def _debug_routing_decide(self, domain: str) -> dict:
+        import geo_index
+
+        runtime = self._runtime_config_payload()
+        rules = (runtime.get("routing") or {}).get("rules") or []
+        if not rules:
+            return {"ok": False, "error": "runtime-конфиг пуст (ядро не запущено?)"}
+        geo = self._debug_geo()
+        decision = geo_index.decide(domain, rules, geo)
+        return {"ok": True, "domain": domain, "rules_total": len(rules), **decision}
+
+    def _debug_runtime_config(self) -> dict:
+        return self._runtime_config_payload()
+
+    def _debug_geo_categories(self, source: str, limit: int, needle: str) -> dict:
+        import geo_index
+
+        if source not in ("geosite", "geoip"):
+            raise ValueError("file: geosite | geoip")
+        path = app_paths.geo_dir() / f"{source}.dat"
+        if source == "geoip":
+            return {
+                "ok": True,
+                "file": str(path),
+                "exists": path.exists(),
+                "size": path.stat().st_size if path.exists() else 0,
+                "categories": [],
+                "note": "разбор geoip не поддерживается",
+            }
+        geo = geo_index.categories(path)
+        needle = (needle or "").strip().upper()
+        names = sorted(geo)
+        if needle:
+            names = [n for n in names if needle in n]
+        limit = max(1, min(2000, int(limit)))
+        return {
+            "ok": True,
+            "file": str(path),
+            "exists": path.exists(),
+            "size": path.stat().st_size if path.exists() else 0,
+            "total": len(geo),
+            "matched": len(names),
+            "categories": [
+                {"name": n, "domains": len(geo[n])} for n in names[:limit]
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Debug: настройки, действия, диагностика
+    # ------------------------------------------------------------------
+    _SECRET_KEYS = ("proxy_password", "debug_grants", "debug_sessions")
+
+    def _debug_settings(self, include_secrets: bool = False) -> dict:
+        from config import DEFAULTS
+
+        out = {}
+        for key in DEFAULTS:
+            if not include_secrets and key in self._SECRET_KEYS:
+                continue
+            out[key] = self.config.get(key)
+        out["proxy_port"] = self.xray_manager.proxy_port
+        return out
+
+    def _debug_action(self, action: str, body: dict) -> dict:
+        running = self.xray_manager.is_running
+        if action == "connect":
+            if running:
+                return {"ok": True, "action": action, "changed": False,
+                        "xray_running": True}
+            self._debug_run_coro(
+                self._handle_toggle_connection(bool(body.get("force_insecure"))),
+                timeout=90.0,
+            )
+            return {"ok": True, "action": action, "changed": True,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "disconnect":
+            if not running:
+                return {"ok": True, "action": action, "changed": False,
+                        "xray_running": False}
+            self._debug_run_coro(self._handle_toggle_connection(True), timeout=90.0)
+            return {"ok": True, "action": action, "changed": True,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "restart_core":
+            record = self._get_active_record()
+            if record is None or record["kind"] != "xray":
+                return {"ok": False, "error": "нет активного xray-конфига"}
+            self._debug_run_coro(
+                self._restart_xray_after_routing_change(), timeout=90.0
+            )
+            return {"ok": True, "action": action,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "update_geofiles":
+            self._debug_run_coro(self._handle_update_geofiles(), timeout=180.0)
+            return {"ok": True, "action": action}
+        if action == "ping_all":
+            self._debug_run_coro(self._handle_ping_all(), timeout=180.0)
+            return {"ok": True, "action": action}
+        # Остальные действия — те же, что шлёт UI: пробрасываем как web-сообщение.
+        self._debug_dispatch(body)
+        return {"ok": True, "action": action, "dispatched": True}
+
+    def _debug_probe(self, url: str, via: str = "tun") -> dict:
+        """HTTP-запрос с устройства: через туннель (локальный прокси) или напрямую."""
+        import time as _time
+        import urllib.error
+        import urllib.request
+
+        if via not in ("tun", "direct"):
+            raise ValueError("via: tun | direct")
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("url должен начинаться с http:// или https://")
+
+        handlers = []
+        if via == "tun":
+            port = self.xray_manager.proxy_port
+            if not self.xray_manager.is_running:
+                return {"ok": False, "error": "ядро не запущено — туннеля нет"}
+            proxy = f"http://127.0.0.1:{port}"
+            if self.config.get("proxy_auth_enabled", True):
+                user = self.config.get("proxy_username", "obxod")
+                password = self.config.get("proxy_password", "")
+                proxy = (
+                    f"http://{quote(user)}:"
+                    f"{quote(password)}@127.0.0.1:{port}"
+                )
+            handlers.append(urllib.request.ProxyHandler({
+                "http": proxy, "https": proxy,
+            }))
+        else:
+            handlers.append(urllib.request.ProxyHandler({}))
+
+        opener = urllib.request.build_opener(*handlers)
+        started = _time.monotonic()
+        try:
+            with opener.open(url, timeout=20) as resp:
+                body = resp.read(4096)
+                elapsed = int((_time.monotonic() - started) * 1000)
+                return {
+                    "ok": True,
+                    "via": via,
+                    "url": url,
+                    "status": resp.status,
+                    "elapsed_ms": elapsed,
+                    "body": body.decode("utf-8", "replace")[:512],
+                }
+        except urllib.error.HTTPError as e:
+            elapsed = int((_time.monotonic() - started) * 1000)
+            return {
+                "ok": True,
+                "via": via,
+                "url": url,
+                "status": e.code,
+                "elapsed_ms": elapsed,
+                "body": e.read(512).decode("utf-8", "replace"),
+            }
+        except Exception as e:
+            elapsed = int((_time.monotonic() - started) * 1000)
+            return {
+                "ok": False,
+                "via": via,
+                "url": url,
+                "elapsed_ms": elapsed,
+                "error": f"{type(e).__name__}: {e}",
+            }
+
+    def _debug_refresh_ui(self) -> dict:
+        self._debug_run_coro(self._push_settings(), timeout=20.0)
+        self._debug_run_coro(self._push_routing_sets(), timeout=20.0)
+        return {"ok": True, "refreshed": ["settings", "routing"]}
+
+    def _debug_log(self, message: str) -> None:
+        logger.info("MCP: %s", message)
+
+    def _debug_request_access(self, name: str, ttl_minutes: int) -> dict:
+        import secrets
+        import time
+
+        request_id = secrets.token_hex(4)
+        nonce = secrets.token_hex(16)
+        event = threading.Event()
+        entry = {
+            "id": request_id,
+            "name": name,
+            "ttl_minutes": ttl_minutes,
+            "event": event,
+            "allow": False,
+            "nonce": nonce,
+            "created_at": time.time(),
+        }
+        self._debug_pending[request_id] = entry
+        payload = {
+            "id": request_id,
+            "name": name,
+            "ttl_minutes": ttl_minutes,
+            "nonce": nonce,
+        }
+        js = (
+            "window.obShowAccessPrompt && window.obShowAccessPrompt("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+        if not android_vpn.is_screen_interactive():
+            self._debug_pending.pop(request_id, None)
+            return {"ok": False, "error": "screen off"}
+        try:
+            self._debug_run_coro(self._eval_js(js), timeout=5.0)
+        except Exception as e:
+            logger.debug("access prompt push: %s", e)
+        # Ждём решения пользователя (до 2 минут).
+        if not event.wait(timeout=120.0):
+            self._debug_pending.pop(request_id, None)
+            return {"ok": False, "error": "timeout"}
+        self._debug_pending.pop(request_id, None)
+        if not entry.get("allow"):
+            return {"ok": False, "error": "denied"}
+        token = secrets.token_hex(5)
+        grant = {
+            "id": secrets.token_hex(4),
+            "name": name,
+            "token": token,
+            "created_at": int(time.time()),
+            "expires_at": int(time.time()) + ttl_minutes * 60,
+        }
+        self._debug_grants.append(grant)
+        self._save_debug_grants()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: доступ выдан %r на %d мин", name, ttl_minutes)
+        return {
+            "ok": True,
+            "token": token,
+            "name": name,
+            "expires_at": grant["expires_at"],
+            "ttl_minutes": ttl_minutes,
+        }
+
+    def _debug_handle_decision(self, msg: dict) -> None:
+        request_id = str(msg.get("id") or "")
+        entry = self._debug_pending.get(request_id)
+        if entry is None:
+            return
+        if str(msg.get("nonce") or "") != str(entry.get("nonce") or ""):
+            logger.warning("MCP: решение по доступу с неверным nonce отклонено")
+            return
+        entry["allow"] = bool(msg.get("allow"))
+        entry["event"].set()
+
+    def _debug_validate_access(self, token: str, name: str) -> bool:
+        import time
+
+        now = int(time.time())
+        for session in self._debug_sessions:
+            if session.get("token") == token and session.get("username") == name:
+                return True
+        for grant in self._debug_grants:
+            if grant.get("token") != token:
+                continue
+            if grant.get("name") != name:
+                continue
+            if int(grant.get("expires_at") or 0) <= now:
+                continue
+            return True
+        return False
+
+    def _debug_list_grants(self) -> list[dict]:
+        import time
+
+        now = int(time.time())
+        out = []
+        for grant in self._debug_grants:
+            out.append({
+                "id": grant.get("id"),
+                "name": grant.get("name"),
+                "created_at": grant.get("created_at"),
+                "expires_at": grant.get("expires_at"),
+                "expired": int(grant.get("expires_at") or 0) <= now,
+            })
+        return out
+
+    def _debug_revoke_grant(self, grant_id: str) -> bool:
+        before = len(self._debug_grants)
+        self._debug_grants = [
+            g for g in self._debug_grants if g.get("id") != grant_id
+        ]
+        if len(self._debug_grants) == before:
+            return False
+        self._save_debug_grants()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: доступ %s отозван", grant_id)
+        return True
+
+    def _debug_schedule_push_settings(self) -> None:
+        """Перерисовать список доступов в UI (безопасно из любого потока)."""
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            return
+        try:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._push_settings())
+            )
+        except Exception as e:
+            logger.debug("debug push settings: %s", e)
+
+    def _save_debug_grants(self) -> None:
+        self.config.set("debug_grants", list(self._debug_grants))
+        self.config.save()
+
+    # ── долговременные сессии MCP ──────────────────────────────────────
+    def _debug_session_request(self, name: str) -> dict:
+        """Фаза 1: пользователь подтверждает, агенту выдаётся 6-значный код."""
+        import secrets
+        import time
+
+        self._debug_prune_session_pending()
+        request_id = secrets.token_hex(4)
+        nonce = secrets.token_hex(16)
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        decision = threading.Event()
+        code_event = threading.Event()
+        entry = {
+            "id": request_id,
+            "name": name,
+            "code": code,
+            "decision": decision,
+            "code_event": code_event,
+            "allow": False,
+            "nonce": nonce,
+            "created_at": time.time(),
+        }
+        self._debug_session_pending[request_id] = entry
+        payload = {"id": request_id, "name": name, "nonce": nonce}
+        js = (
+            "window.obShowSessionPrompt && window.obShowSessionPrompt("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+        if not android_vpn.is_screen_interactive():
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "screen off"}
+        try:
+            self._debug_run_coro(self._eval_js(js), timeout=5.0)
+        except Exception as e:
+            logger.debug("session prompt push: %s", e)
+        if not decision.wait(timeout=120.0):
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "timeout"}
+        if not entry.get("allow"):
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "denied"}
+        logger.info("MCP: запрошена долговременная сессия %r", name)
+        return {
+            "ok": True,
+            "code": code,
+            "name": name,
+            "instructions": (
+                "Попроси пользователя ввести код " + code + " в приложении "
+                "Obxod-BOX (окно «Долговременная сессия»). Затем вызови "
+                "GET /session/wait?name=" + name + "&code=" + code
+                + " — соединение будет ждать ввода кода."
+            ),
+        }
+
+    def _debug_prune_session_pending(self) -> None:
+        """Убирает запросы, по которым код так и не ввели (10 минут)."""
+        import time
+
+        now = time.time()
+        for request_id, entry in list(self._debug_session_pending.items()):
+            if now - float(entry.get("created_at") or 0) > 600:
+                self._debug_session_pending.pop(request_id, None)
+
+    def _debug_session_wait(self, name: str, code: str) -> dict:
+        """Фаза 2: long-poll до ввода кода пользователем."""
+        import secrets
+        import time
+
+        entry = None
+        for candidate in self._debug_session_pending.values():
+            if candidate.get("name") == name and candidate.get("code") == code:
+                entry = candidate
+                break
+        if entry is None:
+            return {"ok": False, "error": "unknown session request"}
+        if not entry["code_event"].wait(timeout=300.0):
+            return {"ok": False, "error": "timeout"}
+        self._debug_session_pending.pop(entry["id"], None)
+        token = secrets.token_urlsafe(32)
+        session = {
+            "username": name,
+            "token": token,
+            "created_at": int(time.time()),
+        }
+        self._debug_sessions.append(session)
+        self._save_debug_sessions()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: долговременная сессия %r создана", name)
+        return {
+            "ok": True,
+            "username": name,
+            "token": token,
+            "prompt": (
+                "Сохрани username и token: дальше передавай их в заголовках "
+                "X-Agent-Name и Authorization: Bearer <token>. "
+                "Токен бессрочный, пока пользователь не отзовёт сессию."
+            ),
+        }
+
+    def _debug_handle_session_decision(self, msg: dict) -> None:
+        request_id = str(msg.get("id") or "")
+        entry = self._debug_session_pending.get(request_id)
+        if entry is None:
+            return
+        if str(msg.get("nonce") or "") != str(entry.get("nonce") or ""):
+            logger.warning("MCP: решение по сессии с неверным nonce отклонено")
+            return
+        entry["allow"] = bool(msg.get("allow"))
+        entry["decision"].set()
+
+    def _debug_handle_session_code(self, msg: dict) -> None:
+        """Пользователь ввёл код — подтверждаем ожидающий запрос."""
+        code = str(msg.get("code") or "").strip()
+        if not code:
+            return
+        nonce = str(msg.get("nonce") or "")
+        for entry in list(self._debug_session_pending.values()):
+            if entry.get("code") == code and str(entry.get("nonce") or "") == nonce:
+                entry["allow"] = True
+                entry["code_event"].set()
+                return
+        logger.info("MCP: введён неизвестный код сессии")
+
+    def _debug_list_sessions(self) -> list[dict]:
+        return [
+            {
+                "username": s.get("username"),
+                "created_at": s.get("created_at"),
+            }
+            for s in self._debug_sessions
+        ]
+
+    def _debug_revoke_session(self, username: str) -> bool:
+        before = len(self._debug_sessions)
+        self._debug_sessions = [
+            s for s in self._debug_sessions if s.get("username") != username
+        ]
+        if len(self._debug_sessions) == before:
+            return False
+        self._save_debug_sessions()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: сессия %r отозвана", username)
+        return True
+
+    def _save_debug_sessions(self) -> None:
+        self.config.set("debug_sessions", list(self._debug_sessions))
+        self.config.save()
         asyncio.create_task(self._xray_status_poller())
 
     # ------------------------------------------------------------------
@@ -685,6 +1456,7 @@ class MainWindow:
         """Вызвать перед реальным выходом (dispose tray, stop xray)."""
         self._stop_shake_detector()
         self._stop_shake_detector()
+        self._stop_debug_server()
         self._user_requested_exit = True
         self._dispose_tray()
         server = getattr(self.app, "_instance_server", None)
@@ -1522,6 +2294,20 @@ class MainWindow:
             self._finish_activity()
         elif action == "haptic":
             android_vpn.vibrate(int(msg.get("ms") or 12))
+        elif action == "settings_state":
+            self._settings_open = bool(msg.get("open"))
+        elif action == "debug_access_decision":
+            self._debug_handle_decision(msg)
+        elif action == "debug_revoke_grant":
+            self._debug_revoke_grant(str(msg.get("id") or ""))
+            asyncio.create_task(self._push_settings())
+        elif action == "debug_session_decision":
+            self._debug_handle_session_decision(msg)
+        elif action == "debug_session_code":
+            self._debug_handle_session_code(msg)
+        elif action == "debug_revoke_session":
+            self._debug_revoke_session(str(msg.get("username") or ""))
+            asyncio.create_task(self._push_settings())
             asyncio.create_task(self._handle_restart_app())
         elif action == "get_runtime_config":
             asyncio.create_task(self._handle_get_runtime_config())
@@ -2324,6 +3110,15 @@ class MainWindow:
                 if self._network_ok and not running:
                     await self._push_xray_status(
                         "stopped", "Нажмите на куб для подключения"
+        elif key == "debug_enabled":
+            if value:
+                self._start_debug_server()
+            else:
+                self._stop_debug_server()
+        elif key == "debug_port":
+            self._stop_debug_server()
+            if self.config.get("debug_enabled", True):
+                self._start_debug_server()
                     )
 
     async def _push_settings(self) -> None:
@@ -2368,6 +3163,11 @@ class MainWindow:
             ),
             "autostart_supported":             supports_autostart(),
             "core_switch_supported":           supports_core_switch(),
+            "debug_enabled":                   bool(self.config.get("debug_enabled", True)),
+            "debug_port":                      int(self.config.get("debug_port", debug_server.DEFAULT_PORT)),
+            "debug_grants":                    self._debug_list_grants(),
+            "debug_sessions":                  self._debug_list_sessions(),
+            "debug_lan_ip":                    local_ipv4(),
             "tun_supported":                   supports_tun(),
         }
         if sys.platform == "win32":

@@ -1030,6 +1030,54 @@
     word-break: break-all;
   }
   .settings-hint.warn { color: #e0b341; }
+
+  .debug-grants {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .debug-grant {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #2f2f2f;
+    border: 1px solid #4a4a4a;
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .debug-grant-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .debug-grant-name {
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .debug-grant-meta {
+    color: #9a9a9a;
+    font-size: 11.5px;
+  }
+  .debug-grant-meta.expired { color: #e05a5a; }
+  .debug-grant-revoke {
+    flex-shrink: 0;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: none;
+    background: #555;
+    color: #ddd;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .debug-grant-revoke:hover { background: #666; }
   .settings-hint.error { color: #e05a5a; }
   .settings-tab.active::before {
     content: '';
@@ -1491,6 +1539,7 @@
         <div class="settings-rail-sep"></div>
         <div class="settings-tab advanced" data-tab="proxy">Прокси</div>
         <div class="settings-tab advanced" data-tab="ping">Пинг</div>
+        <div class="settings-tab advanced" data-tab="debug">MCP</div>
         <div class="settings-tab advanced" data-tab="core">Ядро</div>
         <div class="settings-rail-spacer"></div>
         <div class="settings-tab about" data-tab="about">О приложении</div>
@@ -1602,6 +1651,50 @@
             </div>
           </div>
         </div>
+        <div class="settings-page" data-page="debug">
+          <h3>MCP</h3>
+          <div class="settings-section">
+            <div class="settings-section-title">MCP-сервер</div>
+            <div class="settings-item">
+              <label for="setDebugEnabled">Разрешить подключение агента</label>
+              <label class="switch">
+                <input type="checkbox" id="setDebugEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item">
+              <label for="setDebugPort">Порт</label>
+              <input type="number" id="setDebugPort" min="1024" max="65535" step="1">
+            </div>
+            <div class="settings-hint" id="debugHint">
+              Локальный HTTP-сервер слушает 127.0.0.1. Агент запрашивает доступ —
+              в приложении появляется окно подтверждения с именем и сроком.
+              На Android пробросьте порт: adb forward tcp:2831 tcp:2831.
+            </div>
+          </div>
+
+          <div id="mcpDetails">
+            <div class="settings-section">
+              <div class="settings-section-title">Активные доступы</div>
+              <div id="debugGrantsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugGrantsEmpty">Нет выданных доступов.</div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">Долговременные сессии</div>
+              <div id="debugSessionsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugSessionsEmpty">Нет активных сессий.</div>
+            </div>
+
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel" onclick="copyMcpInstruction()">
+                Скопировать инструкцию для агента
+              </button>
+            </div>
+            <div class="settings-hint" id="mcpInstructionHint"></div>
+          </div>
+        </div>
+
 
         <div class="settings-page" data-page="routing">
           <h3>Маршрутизация</h3>
@@ -2978,6 +3071,8 @@
       proxy_listen:                   [['setProxyListen', 'value']],
       proxy_auth_enabled:             [['setProxyAuth', 'checked']],
       proxy_username:                 [['setProxyUsername', 'value']],
+      debug_enabled:                  [['setDebugEnabled', 'checked']],
+      debug_port:                     [['setDebugPort', 'int']],
       proxy_password:                 [['setProxyPassword', 'value']],
     };
 
@@ -3024,6 +3119,9 @@
             }
             if (key === 'routing_enabled') {
               updateRoutingEnabledState();
+            if (key === 'debug_enabled') {
+              updateMcpDetailsVisibility(!!value);
+            }
             }
             if (key.startsWith('ping_')) {
               renderList();
@@ -3116,6 +3214,128 @@
     function regenerateProxyPassword() {
       sendToPython({ action: "regenerate_proxy_password" });
     }
+    function renderDebugGrants(grants) {
+      const list = document.getElementById('debugGrantsList');
+      const empty = document.getElementById('debugGrantsEmpty');
+      if (!list) return;
+      list.innerHTML = '';
+      const items = Array.isArray(grants) ? grants : [];
+      if (empty) empty.style.display = items.length ? 'none' : '';
+      items.forEach(g => {
+        const row = document.createElement('div');
+        row.className = 'debug-grant';
+        const info = document.createElement('div');
+        info.className = 'debug-grant-info';
+        const name = document.createElement('div');
+        name.className = 'debug-grant-name';
+        name.textContent = g.name || '—';
+        const meta = document.createElement('div');
+        meta.className = 'debug-grant-meta' + (g.expired ? ' expired' : '');
+        const exp = g.expires_at ? new Date(g.expires_at * 1000) : null;
+        meta.textContent = g.expired
+          ? 'Срок истёк'
+          : (exp ? 'До ' + exp.toLocaleString() : 'Бессрочно');
+        info.appendChild(name);
+        info.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'debug-grant-revoke';
+        btn.textContent = 'Отозвать';
+        btn.addEventListener('click', () => {
+          sendToPython({ action: 'debug_revoke_grant', id: g.id });
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        list.appendChild(row);
+      });
+    }
+
+    function renderDebugSessions(sessions) {
+      const list = document.getElementById('debugSessionsList');
+      const empty = document.getElementById('debugSessionsEmpty');
+      if (!list) return;
+      list.innerHTML = '';
+      const items = Array.isArray(sessions) ? sessions : [];
+      if (empty) empty.style.display = items.length ? 'none' : '';
+      items.forEach(s => {
+        const row = document.createElement('div');
+        row.className = 'debug-grant';
+        const info = document.createElement('div');
+        info.className = 'debug-grant-info';
+        const name = document.createElement('div');
+        name.className = 'debug-grant-name';
+        name.textContent = s.username || '—';
+        const meta = document.createElement('div');
+        meta.className = 'debug-grant-meta';
+        const created = s.created_at ? new Date(s.created_at * 1000) : null;
+        meta.textContent = created
+          ? 'С ' + created.toLocaleString()
+          : 'Бессрочная';
+        info.appendChild(name);
+        info.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'debug-grant-revoke';
+        btn.textContent = 'Отозвать';
+        btn.addEventListener('click', () => {
+          sendToPython({ action: 'debug_revoke_session', username: s.username });
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        list.appendChild(row);
+      });
+    }
+
+    function updateMcpDetailsVisibility(enabled) {
+      const details = document.getElementById('mcpDetails');
+      if (details) details.style.display = enabled ? '' : 'none';
+    }
+
+    function copyMcpInstruction() {
+      const portEl = document.getElementById('setDebugPort');
+      const port = (portEl && portEl.value) || '2831';
+      const ip = window.__obxodDebugLanIp || '127.0.0.1';
+      const base = 'http://' + ip + ':' + port;
+      const text = [
+        'Ты подключаешься к Obxod-BOX через локальный MCP debug API.',
+        'Адрес: ' + base,
+        '',
+        '1. Проверь доступность: GET ' + base + '/health',
+        '2. Запроси долговременную сессию: POST ' + base + '/session/request',
+        '   body: {"name": "<твоё имя агента>"}',
+        '   Пользователь подтвердит запрос в приложении и получит 6-значный код.',
+        '3. Дождись ввода кода: GET ' + base + '/session/wait?name=<имя>&code=<код>',
+        '   Ответ: {ok, username, token, prompt}. Сохрани username и token.',
+        '4. Дальше передавай заголовки:',
+        '   X-Agent-Name: <username>',
+        '   Authorization: Bearer <token>',
+        '',
+        'Если нужен разовый доступ вместо сессии: POST ' + base + '/access/request',
+        'body: {"name": "<имя>", "ttl_minutes": 30}.',
+        '',
+        'На Android перед подключением: adb forward tcp:' + port + ' tcp:' + port,
+      ].join('\n');
+      const hint = document.getElementById('mcpInstructionHint');
+      const done = () => {
+        if (hint) hint.textContent = 'Инструкция скопирована в буфер обмена.';
+      };
+      const fallback = () => {
+        // WebView без user-gesture не даёт navigator.clipboard — копируем
+        // через системный ClipboardManager из Python.
+        if (typeof sendToPython === 'function') {
+          sendToPython({ action: 'copy_text', text: text });
+          done();
+        } else if (hint) {
+          hint.textContent = 'Буфер обмена недоступен.';
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
+    }
+
 
     window.showProxyWarning = function(message) {
       const el = document.getElementById('proxyWarningText');
@@ -3236,6 +3456,12 @@
       applySettingValue('subscription_auto_update_enabled', cfg.subscription_auto_update_enabled !== false);
       applySettingValue('ping_on_startup',                 cfg.ping_on_startup === true);
       applySettingValue('ping_after_subscription_update',  cfg.ping_after_subscription_update === true);
+      applySettingValue('debug_enabled',                   cfg.debug_enabled !== false);
+      applySettingValue('debug_port',                      cfg.debug_port ?? 2831);
+      updateMcpDetailsVisibility(cfg.debug_enabled !== false);
+      renderDebugGrants(cfg.debug_grants || []);
+      renderDebugSessions(cfg.debug_sessions || []);
+      window.__obxodDebugLanIp = cfg.debug_lan_ip || '127.0.0.1';
       applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
       updateProxyHint();
       updateAutostartVisibility();
@@ -3598,6 +3824,121 @@
 
       document.addEventListener('click', closeOpen);
       document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOpen(); });
+
+    // ── Отладочный API для MCP-агента ───────────────────────────────
+    // Агент управляет интерфейсом через debug-сервер (Python) → evaluate_js.
+    // Подсветка «пальца» показывает пользователю, куда агент сейчас нажмёт.
+    (function installDebugApi() {
+      let highlightEl = null;
+      let highlightTimer = null;
+
+      function ensureHighlight() {
+        if (highlightEl) return highlightEl;
+        highlightEl = document.createElement('div');
+        highlightEl.id = 'obxodDebugHighlight';
+        highlightEl.style.cssText = [
+          'position:fixed', 'z-index:9999', 'pointer-events:none',
+          'border:3px solid #6c5ce7', 'border-radius:14px',
+          'box-shadow:0 0 0 4px rgba(108,92,231,0.25), 0 0 24px rgba(108,92,231,0.6)',
+          'transition:all 0.18s cubic-bezier(0.4,0,0.2,1)',
+          'opacity:0', 'left:0', 'top:0', 'width:0', 'height:0',
+        ].join(';');
+        document.body.appendChild(highlightEl);
+        return highlightEl;
+      }
+
+      function resolveTarget(target) {
+        if (!target) return null;
+        if (typeof target === 'string') {
+          return document.querySelector(target);
+        }
+        return target;
+      }
+
+      function highlight(target, durationMs) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const box = ensureHighlight();
+        box.style.left = (r.left - 4) + 'px';
+        box.style.top = (r.top - 4) + 'px';
+        box.style.width = (r.width + 8) + 'px';
+        box.style.height = (r.height + 8) + 'px';
+        box.style.opacity = '1';
+        if (highlightTimer) clearTimeout(highlightTimer);
+        const ms = Math.max(300, parseInt(durationMs, 10) || 1200);
+        highlightTimer = setTimeout(() => {
+          box.style.opacity = '0';
+        }, ms);
+        return true;
+      }
+
+      function clearHighlight() {
+        if (highlightTimer) clearTimeout(highlightTimer);
+        highlightTimer = null;
+        if (highlightEl) highlightEl.style.opacity = '0';
+      }
+
+      function click(target) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        highlight(el, 900);
+        el.click();
+        return true;
+      }
+
+      function setInput(target, value) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        highlight(el, 900);
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+
+      function text(target) {
+        const el = resolveTarget(target);
+        return el ? (el.textContent || '').trim() : null;
+      }
+
+      function state() {
+        const root = document.getElementById('settingsRoot');
+        const activeTab = document.querySelector('.settings-tab.active');
+        const activePage = document.querySelector('.settings-page.active');
+        const modals = Array.prototype.slice
+          .call(document.querySelectorAll('.modal-overlay'))
+          .filter(m => getComputedStyle(m).display !== 'none')
+          .map(m => m.id);
+        const statusDot = document.getElementById('xrayDot');
+        const statusText = document.getElementById('xrayText');
+        return {
+          settingsOpen: !!(root && root.classList.contains('open')),
+          settingsFull: !!(root && root.classList.contains('full')),
+          activeTab: activeTab ? activeTab.dataset.tab : null,
+          activePage: activePage ? activePage.dataset.page : null,
+          modals: modals,
+          status: statusDot ? statusDot.className : null,
+          statusText: statusText ? statusText.textContent : null,
+          busy: !!uiBusy,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      }
+
+      window.obxodDebug = {
+        state: state,
+        openSettings: openSettings,
+        closeSettings: closeSettings,
+        openFullSettings: openFullSettings,
+        closeFullSettings: closeFullSettings,
+        selectTab: selectSettingsTab,
+        highlight: highlight,
+        clearHighlight: clearHighlight,
+        click: click,
+        text: text,
+        setInput: setInput,
+      };
+    })();
     })();
   </script>
 </body>

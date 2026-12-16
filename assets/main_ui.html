@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <style>
+  /* Мобильный WebView рисует серый/синий прямоугольник поверх нажатого
+     элемента — на круглых кнопках он торчит квадратом. Гасим подсветку. */
+  * {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
   html { color-scheme: dark; }
   body {
     margin: 0; padding: 0;
@@ -23,6 +29,14 @@
        чтобы его можно было нажать при открытых настройках. */
     --panel-w: min(420px, calc(100vw - 200px));
     --panel-shift: calc(var(--panel-w) / 2);
+
+    /* Кривые Nothing OS 5.0 (Material 3 emphasized, сняты с framework-res):
+       вход элемента — emphasized decelerate, выход — accelerate. */
+    --ease-in: cubic-bezier(0.05, 0.7, 0.1, 1);
+    --ease-out: cubic-bezier(0.3, 0, 0.4, 0.2);
+    --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+    --dur-in: 0.42s;
+    --dur-out: 0.3s;
     --pickers-w: clamp(300px, 70vw, 560px);
   }
 
@@ -42,15 +56,15 @@
   .face-area,
   .pickers,
   .toggle-wrapper {
-    transition: left 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: left var(--dur-in) var(--ease-in);
   }
   /* Ширина списка тоже едет плавно. Обе стороны заданы одной структурой
      min(clamp(...), <длина>) — иначе браузер не интерполирует значение. */
   .pickers {
     width: min(var(--pickers-w), 100vw);
     transition:
-      left 0.34s cubic-bezier(0.4, 0, 0.2, 1),
-      width 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+      left var(--dur-in) var(--ease-in),
+      width var(--dur-in) var(--ease-in);
   }
   body.settings-open .face-area,
   body.settings-open .pickers,
@@ -79,7 +93,7 @@
     color: #aaa;
     cursor: pointer;
     box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-    transition: all 0.2s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard);
     z-index: 10;
   }
   .import-btn:hover {
@@ -102,7 +116,7 @@
     color: #aaa;
     cursor: pointer;
     box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-    transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard);
     z-index: 10;
   }
   .refresh-btn:hover {
@@ -354,7 +368,7 @@
     flex-shrink: 0;
     color: #888;
     font-size: 11px;
-    transition: transform 0.2s ease;
+    transition: transform var(--dur-out) var(--ease-standard);
     line-height: 1;
   }
   .picker-card.active .picker-arrow {
@@ -621,7 +635,7 @@
     margin: 0 1px;
     text-align: center;
     line-height: 1.1;
-    transition: all 0.25s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), box-shadow var(--dur-out) var(--ease-standard);
   }
   .toggle-segment.active {
     background: #1a1a1a;
@@ -642,7 +656,7 @@
     line-height: 1;
     cursor: pointer;
     z-index: 2;
-    transition: opacity 0.2s ease;
+    transition: opacity var(--dur-out) var(--ease-standard);
   }
   .info:hover { opacity: 0.7; }
 
@@ -671,7 +685,7 @@
     opacity: 0;
     visibility: hidden;
     transform: translateX(-10px);
-    transition: all 0.3s ease;
+    transition: opacity var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard), visibility 0s linear var(--dur-out);
     z-index: 1000;
     pointer-events: none;
     white-space: normal;
@@ -691,6 +705,8 @@
     visibility: hidden;
   }
   /* корень не перехватывает клики: куб и тоггл остаются рабочими */
+  /* Панель тянется пальцем до открытия — корень должен быть виден сразу. */
+  .settings-root.dragging { visibility: visible; }
   .settings-root.open { visibility: visible; }
 
   /* затемнение только у края панели — рабочая область справа остаётся видимой */
@@ -719,7 +735,7 @@
     border-right: 1px solid #3a3a3a;
     box-shadow: 4px 0 24px rgba(0,0,0,0.55);
     transform: translateX(-100%);
-    transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform var(--dur-in) var(--ease-in);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -825,7 +841,7 @@
     white-space: nowrap;
   }
   .cs-label.cs-placeholder { color: #888; }
-  .cs-arrow { color: #888; font-size: 11px; line-height: 1; transition: transform 0.2s; }
+  .cs-arrow { color: #888; font-size: 11px; line-height: 1; transition: transform var(--dur-out) var(--ease-standard); }
   .cs-wrap.cs-open .cs-arrow { transform: rotate(180deg); }
   .cs-list {
     position: absolute;
@@ -929,9 +945,9 @@
     opacity: 0;
     visibility: hidden;
     transition:
-      transform 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+      transform var(--dur-in) var(--ease-in),
       opacity 0.28s ease,
-      visibility 0s linear 0.34s;
+      visibility 0s linear var(--dur-in);
     z-index: 2;
   }
   .settings-root.full .settings-full {
@@ -939,7 +955,7 @@
     opacity: 1;
     visibility: visible;
     transition:
-      transform 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+      transform var(--dur-in) var(--ease-in),
       opacity 0.28s ease,
       visibility 0s;
   }
@@ -1077,7 +1093,7 @@
     content: ''; position: absolute;
     height: 18px; width: 18px; left: 3px; bottom: 3px;
     background: #fff; border-radius: 50%;
-    transition: transform 0.2s;
+    transition: transform var(--dur-out) var(--ease-standard);
   }
   .switch input:checked + span { background: #6c5ce7; }
   .switch input:checked + span::before { transform: translateX(18px); }
@@ -2704,6 +2720,7 @@
       if (!root) return;
       root.classList.remove('full');
       root.classList.add('open');
+      reportSettingsState();
       document.body.classList.add('settings-open');
       // Настройки — статичный кадр: гасим rAF-цикл куба (батарея на 120 Гц).
       if (window.ObxodCube && window.ObxodCube.setStaticMode) {
@@ -2715,6 +2732,7 @@
       const root = document.getElementById('settingsRoot');
       if (!root) return;
       root.classList.remove('open', 'full');
+      reportSettingsState();
       document.body.classList.remove('settings-open');
       if (window.ObxodCube && window.ObxodCube.setStaticMode) {
         window.ObxodCube.setStaticMode(false);
@@ -2732,6 +2750,175 @@
       const root = document.getElementById('settingsRoot');
       if (root) root.classList.remove('full');
     }
+    // Системная «назад» (Android): сначала закрываем полные настройки,
+    // затем быстрые. Если закрывать нечего — просим Python завершить
+    // активность (Java уже вернула «обработано», поэтому сама не закроется).
+    window.obxodHandleBack = function () {
+      const root = document.getElementById('settingsRoot');
+      if (root && root.classList.contains('full')) {
+        closeFullSettings();
+        return true;
+      }
+      if (root && root.classList.contains('open')) {
+        closeSettings();
+        return true;
+      }
+      sendToPython({ action: 'back_exit' });
+      return false;
+    };
+
+    // Python должен знать, открыты ли настройки: системная «назад»
+    // закрывает их, а не приложение.
+    function reportSettingsState() {
+      const root = document.getElementById('settingsRoot');
+      sendToPython({
+        action: 'settings_state',
+        open: !!(root && root.classList.contains('open')),
+        full: !!(root && root.classList.contains('full')),
+      });
+    }
+
+    // Свайпы-жесты как «назад» в Nothing OS:
+    //   1) пока палец на экране, карточка следует за ним (с кривой emphasized);
+    //   2) при пересечении порога — вибрация, карточка «вылазит» сильнее;
+    //   3) отпустили за порогом — карточка доезжает, иначе возвращается;
+    //   4) назад: полные настройки уезжают вправо, быстрые выезжают слева.
+    (function installSettingsSwipe() {
+      const MAX_VERTICAL = 80;      // px, свайп должен быть горизонтальным
+      const MAX_DURATION = 900;     // ms
+      const HAPTIC_MS = 12;
+
+      // emphasized decelerate из Nothing OS 5.0: cubic-bezier(.05,.7,.1,1)
+      function bezier(t, p1, p2) {
+        const u = 1 - t;
+        return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t;
+      }
+      function ease(t) {
+        // x(t) по controlX, затем y по найденному t — как в CSS.
+        let lo = 0, hi = 1, mid = 0;
+        for (let i = 0; i < 12; i++) {
+          mid = (lo + hi) / 2;
+          if (bezier(mid, 0.05, 0.1) < t) lo = mid; else hi = mid;
+        }
+        return bezier(mid, 0.7, 1);
+      }
+
+      let startX = 0, startY = 0, startT = 0, tracking = false;
+      let mode = null;          // 'open' | 'close' | 'back'
+      let crossed = false;
+      let width = 1;
+
+      function isBlocked(target) {
+        // Не мешаем спискам, рейлу вкладок, модалкам и полям ввода.
+        return !!(target && target.closest &&
+          target.closest('.picker-list, .modal-overlay, .settings-rail, input, textarea, select'));
+      }
+
+      function quickPanel() { return document.querySelector('.settings-panel'); }
+      function fullPanel() { return document.getElementById('settingsFull'); }
+
+      function setX(el, px) {
+        if (!el) return;
+        el.style.transition = 'none';
+        el.style.transform = 'translateX(' + px + 'px)';
+      }
+
+      function clearX(el) {
+        if (!el) return;
+        el.style.transition = '';
+        el.style.transform = '';
+      }
+
+      function haptic() {
+        sendToPython({ action: 'haptic', ms: HAPTIC_MS });
+      }
+
+      function applyDrag(dx) {
+        // Карточка идёт за пальцем 1:1 в пикселях — без нормировки на
+        // ширину, иначе короткий свайп «выстреливает» её за экран.
+        const shift = Math.max(0, Math.min(width, Math.abs(dx)));
+        if (mode === 'open') {
+          setX(quickPanel(), -width + shift);
+        } else if (mode === 'close') {
+          setX(quickPanel(), -shift);
+        } else if (mode === 'back') {
+          setX(fullPanel(), shift);
+        }
+      }
+
+      function markDragging(on) {
+        const root = document.getElementById('settingsRoot');
+        if (root) root.classList.toggle('dragging', on);
+      }
+
+      document.addEventListener('touchstart', function (e) {
+        if (e.touches.length !== 1) { tracking = false; return; }
+        if (isBlocked(e.target)) { tracking = false; return; }
+        const root = document.getElementById('settingsRoot');
+        if (!root) { tracking = false; return; }
+        const isOpen = root.classList.contains('open');
+        const isFull = root.classList.contains('full');
+        mode = isFull ? 'back' : (isOpen ? 'close' : 'open');
+        const el = mode === 'back' ? fullPanel() : quickPanel();
+        width = (el && el.getBoundingClientRect().width) || 1;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
+        startT = Date.now();
+        crossed = false;
+        tracking = true;
+        markDragging(true);
+      }, { passive: true });
+
+      document.addEventListener('touchmove', function (e) {
+        if (!tracking || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - startX;
+        const dy = Math.abs(t.clientY - startY);
+        if (dy > MAX_VERTICAL) {
+          tracking = false;
+          clearX(quickPanel());
+          clearX(fullPanel());
+          markDragging(false);
+          return;
+        }
+        // Тянем только в сторону действия: открытие и назад — вправо,
+        // закрытие — влево. Обратное движение просто не двигает карточку.
+        const forward = mode === 'close' ? dx < 0 : dx > 0;
+        if (!forward) {
+          crossed = false;
+          applyDrag(0);
+          return;
+        }
+        applyDrag(dx);
+        const threshold = Math.max(60, width * 0.15);
+        if (!crossed && Math.abs(dx) >= threshold) {
+          crossed = true;
+          haptic();
+        }
+      }, { passive: true });
+
+      document.addEventListener('touchend', function (e) {
+        if (!tracking) return;
+        tracking = false;
+        const t = (e.changedTouches && e.changedTouches[0]) || null;
+        const dx = t ? t.clientX - startX : 0;
+        const dy = t ? Math.abs(t.clientY - startY) : 0;
+        const quick = Date.now() - startT <= MAX_DURATION;
+        const commit = crossed && quick && dy <= MAX_VERTICAL;
+        clearX(quickPanel());
+        clearX(fullPanel());
+        markDragging(false);
+        crossed = false;
+        if (!commit) return;
+
+        if (mode === 'open') openSettings();
+        else if (mode === 'close') closeSettings();
+        else if (mode === 'back') closeFullSettings();
+        mode = null;
+      }, { passive: true });
+    })();
+
 
     // Куб смещается вместе с панелью — пересчитываем точку привязки взгляда.
     function refreshCubeAnchor() {

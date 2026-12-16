@@ -20,6 +20,7 @@ from toga.handlers import WeakrefCallable
 from toga.style import Pack
 
 import android_vpn
+import android_back
 import app_paths
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
@@ -231,6 +232,7 @@ class MainWindow:
         self._ping_generation = 0
         self._diagnostics_generation = 0
         self._vpn_notify_task: asyncio.Task | None = None
+        android_back.set_handler(self._handle_back)
         self._last_diagnostics: dict = {}
         self._diagnostics_pids: dict[int, str] = {}
 
@@ -388,6 +390,31 @@ class MainWindow:
                 )
             except RuntimeError:
                 self._hidden_bootstrap_task = None
+    def _lock_mobile_orientation(self) -> None:
+        """Android: запрещаем автоповорот на телефонах.
+
+        При малой высоте и большой ширине верстка ломается, поэтому
+        фиксируем портрет. На планшетах (smallestScreenWidthDp >= 600)
+        поворот оставляем — там места хватает.
+        """
+        try:
+            from android.content.pm import ActivityInfo
+            from org.beeware.android import MainActivity
+
+            activity = MainActivity.singletonThis
+            if activity is None:
+                return
+            config = activity.getResources().getConfiguration()
+            if config.smallestScreenWidthDp >= 600:
+                logger.info("mobile orientation: планшет, поворот разрешён")
+                return
+            activity.setRequestedOrientation(
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            )
+            logger.info("mobile orientation: портрет зафиксирован")
+        except Exception as e:
+            logger.debug("mobile orientation lock: %s", e)
+
 
     def _configure_mobile_webview(self) -> None:
         """Android: отключаем жесты зума и растягиваем WebView на весь экран.
@@ -396,6 +423,7 @@ class MainWindow:
         растёт под размер контента — из-за этого появляется прокрутка страницы.
         """
         if not is_mobile():
+        self._lock_mobile_orientation()
             return
         try:
             impl = self.webview._impl
@@ -419,6 +447,9 @@ class MainWindow:
                 native.setLayoutParams(lp)
             native.setOverScrollMode(2)  # OVER_SCROLL_NEVER
             native.setVerticalScrollBarEnabled(False)
+            # Тёмный фон WebView: иначе при недогруженной странице
+            # просвечивает белое полотно.
+            native.setBackgroundColor(0xFF2D2D2D)
             native.setHorizontalScrollBarEnabled(False)
         except Exception as e:
             logger.debug("mobile webview layout: %s", e)
@@ -609,6 +640,7 @@ class MainWindow:
 
     def prepare_for_exit(self) -> None:
         """Вызвать перед реальным выходом (dispose tray, stop xray)."""
+        self._stop_shake_detector()
         self._user_requested_exit = True
         self._dispose_tray()
         server = getattr(self.app, "_instance_server", None)
@@ -1242,17 +1274,11 @@ class MainWindow:
         self._js_bridge_reset()
 
         if self._mobile_splash_phase:
-            # WebView проснулся (нативный splash уже снят) — теперь можно
-            # показать загрузочный экран без «светошумовой» вспышки.
+            # Нативный splash уже снят. На мобиле проверять при загрузке
+            # нечего — сразу показываем основной UI, а bootstrap (geo,
+            # ядро) догоняем в фоне.
             self._mobile_splash_phase = False
-            self._loading_phase = True
-            from loading_window import build_loading_html
-
-            self._ui_deferred(
-                lambda: self.webview.set_content(
-                    "about:blank", build_loading_html(app_paths.assets_dir())
-                )
-            )
+            asyncio.create_task(self._mobile_show_main_ui())
             return
 
         if self._loading_phase:
@@ -1285,6 +1311,39 @@ class MainWindow:
                 self.on_ready()
         else:
             asyncio.create_task(self._repush_state())
+    async def _mobile_show_main_ui(self) -> None:
+        """Android: сразу основной UI, без загрузочного экрана.
+
+        set_content нельзя вызывать из колбэка загрузки WebView — только
+        со следующего тика UI-потока.
+        """
+        await asyncio.sleep(0)
+        self._pending_main_ui = True
+        self._ui_deferred(
+            lambda: self.webview.set_content("about:blank", self._render_html())
+        )
+        await self._mobile_bootstrap()
+
+    async def _mobile_bootstrap(self) -> None:
+        """Android: подготовка ядра и geo-файлов без загрузочного экрана."""
+        try:
+            await asyncio.to_thread(self._seed_builtin_routing)
+            await asyncio.to_thread(self.xray_manager.ensure_geofiles)
+        except Exception as e:
+            logger.warning("geo-файлы не скачаны: %s", e)
+        try:
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+            self._core_error = None
+        except Exception as e:
+            self._core_error = str(e)
+            logger.info("Ядро недоступно: %s", e)
+        if self._core_error is None:
+            try:
+                await asyncio.to_thread(self.xray_manager.get_core_version)
+            except Exception as e:
+                logger.debug("get_core_version: %s", e)
+        await self._push_settings()
+
 
     async def _swap_to_main_ui(self) -> None:
         """Android: загрузочный экран → основной UI в том же окне."""
@@ -1407,6 +1466,12 @@ class MainWindow:
         elif action == "update_geofiles":
             asyncio.create_task(self._handle_update_geofiles())
         elif action == "restart_app":
+        elif action == "copy_text":
+            self._handle_copy_text(msg)
+        elif action == "back_exit":
+            self._finish_activity()
+        elif action == "haptic":
+            android_vpn.vibrate(int(msg.get("ms") or 12))
             asyncio.create_task(self._handle_restart_app())
         elif action == "get_runtime_config":
             asyncio.create_task(self._handle_get_runtime_config())
@@ -1416,6 +1481,14 @@ class MainWindow:
             asyncio.create_task(self._handle_get_xray_log_tail(msg))
         else:
             logger.debug("unknown web action: %r", action)
+    def _handle_copy_text(self, msg: dict) -> None:
+        """Копирование из WebView: на Android — через ClipboardManager."""
+        text = str(msg.get("text") or "")
+        if not text:
+            return
+        ok = android_vpn.copy_to_clipboard(text)
+        logger.info("copy_text: %s", "ok" if ok else "failed")
+
 
     def _on_web_message(self, sender, event) -> None:
         try:
@@ -1706,6 +1779,43 @@ class MainWindow:
         if self._is_hidden_to_tray:
             return
         await self._push_js_raw(js)
+    def onBackPressed(self) -> bool:
+        """Системная «назад» на Android: закрываем настройки, не приложение."""
+        if not is_mobile():
+            return False
+        try:
+            self._schedule_js(
+                "window.obxodHandleBack && window.obxodHandleBack();"
+            )
+        except Exception as e:
+            logger.debug("onBackPressed: %s", e)
+        return True
+
+    def _handle_back(self) -> bool:
+        """Синхронный ответ Java: «назад» обрабатываем сами.
+
+        Java ждёт ответа прямо в onBackInvoked, поэтому решение принимает
+        JS: он закрывает панель, а если закрывать нечего — присылает
+        back_exit, и только тогда активность завершается.
+        """
+        if not is_mobile():
+            return False
+        if not self._js_bridge_ok():
+            # Мост мёртв — закрываем активность, иначе «назад» не работает.
+            self._finish_activity()
+            return True
+        self._schedule_js("window.obxodHandleBack && window.obxodHandleBack();")
+        return True
+
+    def _finish_activity(self) -> None:
+        """Закрывает активность Android (аналог системного «назад»)."""
+        try:
+            from java import jclass  # type: ignore
+
+            jclass("org.beeware.android.MainActivity").singletonThis.finish()
+        except Exception as e:
+            logger.debug("finish_activity: %s", e)
+
 
     def _schedule_js(self, js: str) -> None:
         loop = self._main_loop

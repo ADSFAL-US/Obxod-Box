@@ -67,6 +67,52 @@ def patch_build_gradle(app_dir: Path) -> None:
     path.write_text(text.rstrip() + "\n" + PACKAGING_OPTIONS, encoding="utf-8")
     print(f"patched {path}")
 
+BACK_HANDLER = """
+    private static boolean handleBackInPython() {
+        try {
+            PyObject handled = Python.getInstance()
+                    .getModule("android_back")
+                    .callAttr("handle_back");
+            return handled != null && handled.toBoolean();
+        } catch (Exception e) {
+            Log.w("MainActivity", "onBackPressed: " + e);
+            return false;
+        }
+    }
+
+    private void registerBackCallback() {
+        // targetSdk 33+: onBackPressed больше не вызывается системой —
+        // без OnBackInvokedCallback «назад» сразу закрывает активность.
+        if (Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            new OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    if (!handleBackInPython()) {
+                        finish();
+                    }
+                }
+            }
+        );
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Системная «назад» должна закрывать настройки, а не приложение.
+        if (handleBackInPython()) {
+            return;
+        }
+        super.onBackPressed();
+    }
+"""
+
+BACK_IMPORTS = """import android.os.Build;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+"""
 
 def copy_resources(app_dir: Path) -> None:
     res_src = PACKAGING / "res"
@@ -80,6 +126,53 @@ def copy_resources(app_dir: Path) -> None:
         shutil.copy2(src, dst)
         print(f"copied res/{rel}")
 
+
+def patch_main_activity(app_dir: Path) -> None:
+    path = app_dir / "src" / "main" / "java" / "org" / "beeware" / "android" / "MainActivity.java"
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    marker = "    protected void onStart() {"
+    if marker not in text:
+        print(f"не найден маркер для onBackPressed в {path}")
+        return
+
+    # Идемпотентность: вырезаем ранее вставленный блок обработчика целиком.
+    cut = -1
+    for needle in (
+        "private static boolean handleBackInPython()",
+        "public void onBackPressed()",
+    ):
+        idx = text.find(needle)
+        if idx != -1:
+            line_start = text.rfind("\n", 0, idx) + 1
+            if cut == -1 or line_start < cut:
+                cut = line_start
+    if cut != -1:
+        end = text.index(marker)
+        head = text[:cut].rstrip()
+        if head.endswith("@Override"):
+            head = head[: -len("@Override")].rstrip()
+        text = head + "\n\n" + text[end:]
+
+    text = text.replace(marker, BACK_HANDLER.strip("\n") + "\n\n" + marker, 1)
+
+    if "registerBackCallback();" not in text:
+        text = text.replace(
+            "        singletonThis = this;",
+            "        singletonThis = this;\n        registerBackCallback();",
+            1,
+        )
+
+    if "android.window.OnBackInvokedCallback" not in text:
+        text = text.replace(
+            "import android.os.Bundle;",
+            BACK_IMPORTS + "import android.os.Bundle;",
+            1,
+        )
+
+    path.write_text(text, encoding="utf-8")
+    print(f"patched {path}")
 
 def copy_jnilibs(app_dir: Path) -> None:
     src_root = PACKAGING / "jniLibs"
@@ -139,6 +232,7 @@ def main(argv: list[str]) -> int:
     copy_resources(app_dir)
     copy_java(app_dir)
     patch_manifest(app_dir)
+    patch_main_activity(app_dir)
     copy_jnilibs(app_dir)
     return 0
 

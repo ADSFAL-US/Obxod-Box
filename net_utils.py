@@ -980,6 +980,69 @@ def ensure_proxy_inbound(config: dict, port: int | None = None) -> dict:
     })
     return config
 
+def ensure_stats_api(
+    config: dict,
+    port: int | None = None,
+    *,
+    listen: str = "127.0.0.1",
+    socket_path: str | None = None,
+) -> dict:
+    """Добавляет api-инбаунд и StatsService для подсчёта трафика.
+
+    Ядро отдаёт счётчики только через gRPC-API, поэтому нужен
+    dokodemo-door с тегом api; читаем их через `xray api statsquery`.
+
+    Наружу отдаём только StatsService: HandlerService/LoggerService
+    позволяют читать инбаунды/аутбаунды и менять их на лету, поэтому
+    приложению они не нужны. На Unix-платформах API слушает unix-сокет
+    в приватном каталоге, а не TCP-порт.
+    """
+    config["api"] = {
+        "tag": "api",
+        "services": ["StatsService"],
+    }
+    config.setdefault("stats", {})
+    # Без этого ядро не регистрирует счётчики инбаундов — statsquery пуст.
+    policy = config.setdefault("policy", {})
+    system = policy.setdefault("system", {})
+    system["statsInboundUplink"] = True
+    system["statsInboundDownlink"] = True
+    inbounds = config.setdefault("inbounds", [])
+    for ib in inbounds:
+        if ib.get("tag") == "api":
+            if socket_path:
+                ib.pop("port", None)
+                ib["listen"] = socket_path
+            else:
+                ib["listen"] = listen
+                ib["port"] = port
+            return config
+    if socket_path:
+        inbounds.append({
+            "tag": "api",
+            "listen": socket_path,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1"},
+        })
+    else:
+        inbounds.append({
+            "tag": "api",
+            "listen": listen,
+            "port": port,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1"},
+        })
+    routing = config.setdefault("routing", {})
+    rules = routing.setdefault("rules", [])
+    if not any("api" in (r.get("inboundTag") or []) for r in rules):
+        rules.insert(0, {
+            "type": "field",
+            "inboundTag": ["api"],
+            "outboundTag": "api",
+        })
+    return config
+
+
 
 def apply_proxy_security(
     config: dict,

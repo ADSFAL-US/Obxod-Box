@@ -1,4 +1,63 @@
 """Xray process manager.
+    def query_traffic(self) -> tuple[int, int]:
+        """(uplink, downlink) в байтах по TUN-инбаунду.
+
+        Ядро отдаёт счётчики только через gRPC-API, поэтому запускаем
+        `xray api statsquery` — короткоживущий процесс на каждый запрос.
+        """
+        if not self._current_had_tun:
+            return 0, 0
+        if self._api_socket:
+            server = f"unix://{self._api_socket}"
+        else:
+            server = f"127.0.0.1:{self._api_port}"
+        try:
+            result = subprocess.run(
+                [
+                    str(self.xray_exe), "api", "statsquery",
+                    f"--server={server}",
+                    "-pattern", "inbound>>>obxod-tun-in>>>traffic",
+                ],
+                capture_output=True, text=True, timeout=4, check=False,
+                cwd=str(self.geo_dir),
+                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
+            )
+        except Exception as e:
+            logger.debug("query_traffic: %s", e)
+            return 0, 0
+        up = down = 0
+        try:
+            data = json.loads(result.stdout or "{}")
+        except ValueError:
+            logger.debug("query_traffic: не JSON: %r", (result.stdout or "")[:200])
+            return 0, 0
+        for item in data.get("stat") or []:
+            name = str(item.get("name") or "")
+            value = item.get("value")
+            if not isinstance(value, int):
+                continue
+            if name.endswith(">>>uplink"):
+                up = value
+            elif name.endswith(">>>downlink"):
+                down = value
+        return up, down
+
+    def _cleanup_api_socket(self) -> None:
+        """Удаляет залипший unix-сокет API перед стартом ядра.
+
+        Go не переиспользует существующий файл сокета: после аварийного
+        завершения ядра Xray падает с «address already in use».
+        """
+        if not self._api_socket:
+            return
+        for path in (self._api_socket, self._api_socket + ".lock"):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logger.debug("Не удалось удалить %s: %s", path, e)
+
 
 CROSS-PLATFORM NOTES:
 - Desktop (Win/Linux/macOS): supervisor + local xray binary; TUN via wintun (Win) or native tun (Linux).
@@ -41,6 +100,8 @@ from net_utils import (
     download_wintun,
     download_xray,
     download_xray_version,
+    ensure_stats_api,
+    pick_proxy_port,
     ensure_proxy_inbound,
     is_admin,
     load_routing_set,
@@ -692,6 +753,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._runtime_config: dict = {}
         self._last_exit_code: int | None = None
         # Порт локального прокси (может отличаться от 10808, если тот занят).
+        self._api_port: int = 10809
+        # На Unix-платформах API слушает unix-сокет, а не TCP-порт.
+        self._api_socket: str | None = None
         self.proxy_port: int = 10808
 
         self._last_raw_config: dict | None = None
@@ -1141,6 +1205,19 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         if mode in ("proxy", "both"):
             runtime = ensure_proxy_inbound(runtime)
             runtime = self._remap_busy_proxy_ports(runtime)
+        # Счётчики трафика для уведомления VPN: ядро отдаёт их только через API.
+        # На Unix-платформах (Linux/Android) API доступен только через
+        # unix-сокет в приватном каталоге — TCP-порт слушать нельзя, иначе
+        # любое локальное приложение может подключиться к gRPC.
+        if os.name == "posix":
+            self._api_socket = str(self.logs_dir / "xray-api.sock")
+            self._api_port = 0
+            runtime = ensure_stats_api(runtime, socket_path=self._api_socket)
+        else:
+            self._api_socket = None
+            self._api_port = pick_proxy_port(self.proxy_port + 1)
+            runtime = ensure_stats_api(runtime, self._api_port)
+
 
         routing_set = self.app.config.get("routing_set")
         if routing_set and self.app.config.get("routing_enabled", True):
@@ -1853,6 +1930,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         Supervisor на Android недоступен (нет отдельного python-процесса),
         поэтому процессом управляет сам клиент.
         """
+        self._cleanup_api_socket()
         self._android_stop_proc()
         env = os.environ.copy()
         pass_fds: tuple[int, ...] = ()

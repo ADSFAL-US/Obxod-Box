@@ -101,11 +101,15 @@ _CUBE_ASSETS: tuple[tuple[str, str], ...] = (
     ("style", "cube/animations/accents.css"),
     ("style", "cube/animations/connecting.css"),
     ("style", "cube/animations/network_down.css"),
+    ("style", "star_prompt.css"),
+    ("style", "access_prompt.css"),
     ("style", "onboarding.css"),
     ("script", "cube/cube.js"),
     ("script", "cube/animations/registry.js"),
     ("script", "cube/animations/connecting.js"),
     ("script", "cube/animations/network_down.js"),
+    ("script", "star_prompt.js"),
+    ("script", "access_prompt.js"),
     ("script", "onboarding.js"),
     ("script", "flags.js"),
 )
@@ -1496,6 +1500,8 @@ class MainWindow:
                 self._handle_onboarding_import(msg.get("url"))
             )
         elif action == "onboarding_finish":
+        elif action == "star_prompt_dismiss":
+            self._handle_star_prompt_dismiss()
             self._handle_onboarding_finish(msg.get("option"))
         elif action == "set_core_version":
             asyncio.create_task(self._handle_set_core_version(msg.get("version")))
@@ -2878,6 +2884,7 @@ class MainWindow:
                 await asyncio.to_thread(self.xray_manager.start, record["raw"])
                 # Порт прокси мог измениться (занят другим клиентом) —
                 # обновляем подсказку в настройках.
+                await self._maybe_show_star_prompt()
                 await self._push_settings()
 
             except Exception as e:
@@ -3634,6 +3641,25 @@ class MainWindow:
         logger.info("Онбординг завершён: вариант=%r", option)
         self.config.set("onboarding_completed", True)
         self.config.save()
+    # ------------------------------------------------------------------
+    # Просьба поставить звезду на GitHub
+    # ------------------------------------------------------------------
+    async def _maybe_show_star_prompt(self) -> None:
+        """Показывает просьбу о звезде один раз — при первом подключении."""
+        if self.config.get("star_prompt_dismissed", False):
+            return
+        if not self.config.get("onboarding_completed", False):
+            # Во время онбординга не мешаем: покажем при следующем подключении.
+            return
+        logger.info("Star prompt: показываем")
+        await self._push_js_safe("window.obShowStarPrompt && window.obShowStarPrompt();")
+
+    def _handle_star_prompt_dismiss(self) -> None:
+        """«Не сейчас» — больше не показываем."""
+        logger.info("Star prompt: отклонён пользователем")
+        self.config.set("star_prompt_dismissed", True)
+        self.config.save()
+
 
     # ------------------------------------------------------------------
     # Обновление подписки

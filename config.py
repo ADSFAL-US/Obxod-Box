@@ -75,6 +75,9 @@ DEFAULTS: dict[str, Any] = {
     "xray_version_pending_choice": None,
     "xray_snapshot": None,
     # ── онбординг первого запуска ──
+    # ── просьба поставить звезду на GitHub ──
+    # Показывается один раз при первом подключении; «Не сейчас» ставит флаг.
+    "star_prompt_dismissed": False,
     "onboarding_completed": False,
 }
 

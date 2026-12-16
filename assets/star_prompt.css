@@ -1,0 +1,391 @@
+/* ── Просьба поставить звезду на GitHub ───────────────────────────── */
+/* Отдельная карточка со своим упрощённым Обходиком: главный куб
+   (assets/cube/*) не трогаем. */
+
+.sp-root {
+  /* изогнутая «сосиска» для глаз-дуг: толстый штрих с полностью
+     круглыми концами */
+  --sp-arc: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 16'%3E%3Cpath d='M4 12 Q12 2 20 12' fill='none' stroke='white' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E");
+
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+.sp-root.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sp-root.closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sp-card {
+  box-sizing: border-box;
+  width: min(680px, 92vw);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  background: #3a3a3a;
+  border-radius: 24px;
+  padding: clamp(24px, 4vw, 44px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  transform: translateY(18px) scale(0.96);
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sp-root.visible .sp-card { transform: none; }
+.sp-root.closing .sp-card { transform: translateY(10px) scale(0.98); }
+
+/* ── Упрощённый Обходик ─────────────────────────────────────────── */
+
+.sp-cube {
+  /* все размеры глаз считаются от размера куба — пропорции не ломаются */
+  --sp-size: clamp(96px, 14vw, 132px);
+  position: relative;
+  width: var(--sp-size);
+  height: var(--sp-size);
+  margin: 0 auto 20px;
+  border-radius: calc(var(--sp-size) * 0.2);
+  background: #4a4a4a;
+  border: calc(var(--sp-size) * 0.04) solid #aaa;
+  transition:
+    background 0.3s ease,
+    border-color 0.3s ease,
+    box-shadow 0.3s ease,
+    transform 0.3s ease,
+    translate 0.3s ease;
+}
+
+/* Глаз — контейнер, внутри три слоя формы. Переходы между состояниями
+   идут только через размеры контейнера и прозрачность слоёв, поэтому
+   формы не «прыгают» и не превращаются в квадрат по пути. */
+.sp-eye {
+  position: absolute;
+  top: 30%;
+  width: calc(var(--sp-size) * 0.2);
+  height: calc(var(--sp-size) * 0.2);
+  transform: translate(var(--sp-eye-x, 0px), var(--sp-eye-y, 0px));
+  transition:
+    width 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+    top 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sp-eye.left { left: 22%; }
+.sp-eye.right { right: 22%; }
+
+.sp-shape {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+/* нейтраль и грусть — капсула */
+.sp-dot {
+  background: #aaa;
+  border-radius: 999px;
+  opacity: 1;
+}
+
+/* дуга — маска, а не border-radius: форма не интерполируется */
+.sp-arc {
+  background: #4ade80;
+  -webkit-mask-image: var(--sp-arc);
+  mask-image: var(--sp-arc);
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+/* звезда */
+.sp-star {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fbbf24' d='M12 1.8l3.09 6.26 6.91.99-5 4.87 1.18 6.88L12 17.55l-6.18 3.25L7 13.92l-5-4.87 6.91-.99z'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform-origin: center;
+}
+
+/* Наведение на «звезду»: зелёный + глаза-дуги (изогнутые сосиски) */
+.sp-root.hover-star .sp-cube {
+  border-color: #4ade80;
+  background: #3f4a41;
+  box-shadow: 0 0 26px rgba(74, 222, 128, 0.35);
+}
+.sp-root.hover-star .sp-eye {
+  width: calc(var(--sp-size) * 0.26);
+  height: calc(var(--sp-size) * 0.17);
+  top: 31%;
+}
+.sp-root.hover-star .sp-dot { opacity: 0; }
+.sp-root.hover-star .sp-arc { opacity: 1; }
+
+/* Клик по «звезде»: золотой + глаза-звёздочки + подпрыгивание */
+.sp-root.starred .sp-cube {
+  border-color: #fbbf24;
+  background: #4a4230;
+  box-shadow: 0 0 30px rgba(251, 191, 36, 0.5);
+  animation: sp-jump 0.95s cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+.sp-root.starred .sp-eye {
+  width: calc(var(--sp-size) * 0.24);
+  height: calc(var(--sp-size) * 0.24);
+  top: 26%;
+}
+.sp-root.starred .sp-dot { opacity: 0; }
+.sp-root.starred .sp-arc { opacity: 0; }
+.sp-root.starred .sp-star { opacity: 1; }
+
+/* Один оборот + forwards: анимация заканчивается ровно в 360deg (= 0deg),
+   поэтому при снятии класса звезда не прыгает.
+   Длительность совпадает с прыжком куба (0.95s) — читается как одна сцена. */
+.sp-root.starred .sp-star {
+  opacity: 1;
+  animation: sp-spin 0.95s cubic-bezier(0.34, 1.56, 0.64, 1) 1 forwards;
+}
+
+/* Прокрут одной непрерывной кривой (easeOutBack): быстрый разгон,
+   перелёт за 360° и мягкий «резиновый» возврат. Без промежуточных
+   кейфреймов — поэтому нет ощущения склеенных отрезков. */
+@keyframes sp-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sp-jump {
+  0%   { transform: translateY(0) scale(1); }
+  20%  { transform: translateY(-20px) scale(1.05); }
+  40%  { transform: translateY(0) scale(0.98); }
+  54%  { transform: translateY(-5px) scale(1.01); }
+  70%  { transform: translateY(0) scale(1); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+/* Наведение на «не сейчас»: капсулы, наклонённые наружу — грустит */
+.sp-root.hover-later .sp-cube {
+  border-color: #8a8a8a;
+}
+.sp-root.hover-later .sp-eye {
+  width: calc(var(--sp-size) * 0.26);
+  height: calc(var(--sp-size) * 0.12);
+  top: 32%;
+}
+.sp-root.hover-later .sp-eye.left {
+  transform: translate(var(--sp-eye-x, 0px), var(--sp-eye-y, 0px)) rotate(-18deg);
+}
+.sp-root.hover-later .sp-eye.right {
+  transform: translate(var(--sp-eye-x, 0px), var(--sp-eye-y, 0px)) rotate(18deg);
+}
+
+/* Закрытие: Обходик и глаза чуть опускаются, поза сохраняется.
+   Опускание — через отдельное свойство translate, чтобы не конфликтовать
+   с transform из анимации прыжка (иначе куб дёргается в конце). */
+.sp-root.closing .sp-cube {
+  translate: 0 10px;
+}
+.sp-root.closing .sp-eye {
+  top: calc(32% + 5px);
+}
+.sp-root.closing.starred .sp-eye {
+  top: calc(26% + 5px);
+}
+/* расстроенный вид держится до конца закрытия */
+.sp-root.closing.hover-later .sp-eye {
+  top: calc(32% + 5px);
+}
+
+/* ── Текст и кнопки ─────────────────────────────────────────────── */
+
+.sp-title {
+  margin: 0 0 10px;
+  font-size: clamp(18px, 2.4vw, 24px);
+  font-weight: 700;
+  color: #fff;
+}
+
+.sp-text {
+  margin: 0 auto;
+  max-width: 46ch;
+  font-size: clamp(13px, 1.6vw, 16px);
+  line-height: 1.55;
+  color: #b8b8b8;
+}
+
+/* Текст и благодарность лежат друг на друге: смена — кроссфейд */
+.sp-copies {
+  display: grid;
+}
+.sp-copies > .sp-copy {
+  grid-area: 1 / 1;
+  transition: opacity 0.28s ease;
+}
+
+.sp-copy-thanks {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sp-root.starred .sp-copy-main { opacity: 0; }
+.sp-root.starred .sp-copy-thanks { opacity: 1; }
+
+.sp-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 26px;
+}
+
+.sp-btn {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 12px;
+  padding: 12px 22px;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 320px;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    background 0.2s ease,
+    transform 0.15s ease,
+    max-width 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    padding 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.25s ease,
+    margin 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sp-btn:active { transform: scale(0.97); }
+
+/* После выбора кнопки схлопываются: видно, что нажато, и не спамится */
+.sp-root.picked .sp-btn { pointer-events: none; }
+.sp-root.picked .sp-btn-star,
+.sp-root.picked .sp-btn-later {
+  opacity: 0.55;
+}
+.sp-root.picked-star .sp-btn-later,
+.sp-root.picked-later .sp-btn-star {
+  max-width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  margin: 0;
+  opacity: 0;
+}
+.sp-root.picked-star .sp-btn-star,
+.sp-root.picked-later .sp-btn-later {
+  opacity: 1;
+  transform: scale(0.96);
+}
+
+.sp-btn-star {
+  background: #6c5ce7;
+  color: #fff;
+}
+.sp-btn-star:hover { background: #7d6ff0; }
+
+.sp-btn-later {
+  background: #4a4a4a;
+  color: #c8c8c8;
+}
+.sp-btn-later:hover { background: #555; }
+
+/* ── Мобильный лейаут ───────────────────────────────────────────── */
+
+@media (max-width: 520px), (max-height: 560px) {
+  .sp-root {
+    padding:
+      calc(12px + env(safe-area-inset-top, 0px))
+      calc(12px + env(safe-area-inset-right, 0px))
+      calc(12px + env(safe-area-inset-bottom, 0px))
+      calc(12px + env(safe-area-inset-left, 0px));
+  }
+  .sp-card {
+    width: min(320px, 100%);
+    max-height: calc(100vh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding: 18px 16px;
+    border-radius: 20px;
+  }
+  .sp-root { overflow: auto; }
+  .sp-cube {
+    --sp-size: 72px;
+    margin-bottom: 12px;
+  }
+  .sp-title { font-size: 16px; margin-bottom: 6px; }
+  .sp-text { font-size: 12.5px; line-height: 1.45; }
+  .sp-actions {
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .sp-btn {
+    width: 100%;
+    max-width: none;
+    padding: 12px 14px;
+    font-size: 13.5px;
+  }
+  /* схлопывание по вертикали: вторая кнопка уходит в высоту */
+  .sp-root.picked-star .sp-btn-later,
+  .sp-root.picked-later .sp-btn-star {
+    max-width: none;
+    max-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: -8px;
+    opacity: 0;
+  }
+  .sp-btn {
+    max-height: 60px;
+    transition:
+      background 0.2s ease,
+      transform 0.15s ease,
+      max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      padding 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 0.25s ease,
+      margin 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+/* Низкий экран (ландшафт на телефоне): куб слева, текст справа */
+@media (max-height: 480px) and (orientation: landscape) {
+  .sp-card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas:
+      "cube title"
+      "cube text"
+      "actions actions";
+    align-items: center;
+    column-gap: 18px;
+    text-align: left;
+    padding: 16px 20px;
+  }
+  .sp-cube {
+    grid-area: cube;
+    --sp-size: 72px;
+    margin: 0;
+  }
+  .sp-title { grid-area: title; margin: 0 0 4px; font-size: 16px; }
+  .sp-text { grid-area: text; margin: 0; font-size: 12.5px; }
+  .sp-actions {
+    grid-area: actions;
+    flex-direction: row;
+    margin-top: 12px;
+  }
+  .sp-btn { width: auto; flex: 1; padding: 10px 14px; }
+}

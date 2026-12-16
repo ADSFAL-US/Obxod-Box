@@ -496,6 +496,9 @@
 
     document.body.classList.add("onboarding");
     document.body.classList.remove("onboarding-leaving", "ui-reveal");
+    // просьба о звезде не должна висеть поверх онбординга
+    if (typeof window.obHideStarPrompt === "function") window.obHideStarPrompt();
+
 
     // в онбординге клик по кубу не должен дёргать подключение
     if (C) {

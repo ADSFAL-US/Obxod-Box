@@ -1330,6 +1330,16 @@
       </div>
     </div>
   </div>
+  <div class="modal-overlay" id="noticeModal">
+    <div class="modal-content">
+      <h3>Предупреждение</h3>
+      <div class="diag-summary" id="noticeText"></div>
+      <div class="modal-actions">
+        <button class="btn-submit" onclick="closeNotice()">Понятно</button>
+      </div>
+    </div>
+  </div>
+
 
   <div class="modal-overlay" id="diagModal">
     <div class="modal-content diag-content">
@@ -1733,6 +1743,18 @@
 
         <div class="settings-page" data-page="core">
           <h3>Ядро</h3>
+            <div class="settings-item">
+              <label for="setXrayLogEnabled">Вести лог ядра</label>
+              <label class="switch">
+                <input type="checkbox" id="setXrayLogEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-hint" id="xrayLogEnabledHint">
+              Лог ядра содержит адреса соединений и может раскрывать, какие
+              сайты вы посещаете. Включайте только для диагностики.
+            </div>
+
           <div class="settings-section">
             <div class="settings-item">
               <label for="setLoglevel">Уровень логирования</label>
@@ -1750,6 +1772,21 @@
               <input type="number" id="setLogRotate" min="1" max="1440" step="1">
             </div>
           </div>
+          <div class="settings-section">
+            <div class="settings-section-title">Дамп конфигурации</div>
+            <div class="settings-item">
+              <label for="setRuntimeDumpEnabled">Сохранять активный конфиг</label>
+              <label class="switch">
+                <input type="checkbox" id="setRuntimeDumpEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-hint" id="runtimeDumpHint">
+              Файл last-runtime-config.json содержит копию активного конфига
+              ядра (пароль прокси маскируется). Включайте только для диагностики.
+            </div>
+          </div>
+
 
           <div class="settings-section">
             <div class="settings-section-title">Диагностика</div>
@@ -2124,7 +2161,7 @@
       const btn = document.getElementById('refreshBtn');
       if (!btn || btn.classList.contains('busy') || btn.classList.contains('disabled')) return;
       if (!activeProvider) {
-        alert("Сначала выберите или импортируйте провайдера.");
+        window.showNotice("Сначала выберите или импортируйте провайдера.");
         return;
       }
       sendToPython({ action: "update_subscription" });
@@ -2426,7 +2463,7 @@
     // setXrayStatus / setWindowVisible — мост из assets/cube (инжект Python)
 
     window.showImportError = function(errorMsg) {
-      alert("Ошибка импорта: " + errorMsg);
+      window.showNotice("Ошибка импорта: " + errorMsg);
     };
 
     // ── Диагностика сети ─────────────────────────────────────────
@@ -2715,6 +2752,8 @@
     // Пары «быстрый / полный» контрол для одной и той же настройки.
     const SETTING_CONTROLS = {
       xray_loglevel:                  [['qLoglevel', 'value'], ['setLoglevel', 'value']],
+      xray_log_enabled:               [['setXrayLogEnabled', 'checked']],
+      runtime_config_dump_enabled:    [['setRuntimeDumpEnabled', 'checked']],
       xray_log_rotate_minutes:        [['setLogRotate', 'int']],
       network_watch_enabled:          [['setNetWatch', 'checked']],
       network_watch_interval:         [['setNetInterval', 'int']],
@@ -2886,6 +2925,16 @@
       if (el) el.textContent = message || 'Прокси настроен небезопасно.';
       document.getElementById('proxyWarningModal').style.display = 'flex';
     };
+    window.showNotice = function(message) {
+      const el = document.getElementById('noticeText');
+      if (el) el.textContent = message || '';
+      document.getElementById('noticeModal').style.display = 'flex';
+    };
+
+    function closeNotice() {
+      document.getElementById('noticeModal').style.display = 'none';
+    }
+
 
     function closeProxyWarning() {
       document.getElementById('proxyWarningModal').style.display = 'none';
@@ -2929,6 +2978,8 @@
     window.setSettings = function(cfg) {
       if (!cfg || typeof cfg !== 'object') return;
       applySettingValue('xray_loglevel',                   cfg.xray_loglevel || 'warning');
+      applySettingValue('xray_log_enabled',                cfg.xray_log_enabled === true);
+      applySettingValue('runtime_config_dump_enabled',     cfg.runtime_config_dump_enabled === true);
       applySettingValue('xray_log_rotate_minutes',         cfg.xray_log_rotate_minutes ?? 10);
       applySettingValue('network_watch_enabled',           cfg.network_watch_enabled !== false);
       applySettingValue('network_watch_interval',          cfg.network_watch_interval ?? 2);

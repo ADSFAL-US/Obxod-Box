@@ -267,6 +267,8 @@ class MainWindow:
 
         self._setting_validators = {
             "xray_loglevel": lambda v: v in ("debug", "info", "warning", "error", "none"),
+            "xray_log_enabled": lambda v: isinstance(v, bool),
+            "runtime_config_dump_enabled": lambda v: isinstance(v, bool),
             "xray_log_rotate_minutes": lambda v: isinstance(v, int) and 1 <= v <= 1440,
             "network_watch_enabled": lambda v: isinstance(v, bool),
             "network_watch_interval": lambda v: isinstance(v, (int, float)) and 1 <= v <= 60,
@@ -1822,6 +1824,14 @@ class MainWindow:
             + ");"
         )
         await self._push_js_safe(js)
+    async def _show_notice(self, message: str) -> None:
+        js = (
+            "window.showNotice && window.showNotice("
+            + json.dumps(message, ensure_ascii=False)
+            + ");"
+        )
+        await self._push_js_safe(js)
+
 
     async def _run_diagnostics(self, reason: str = "manual") -> None:
         if self._diagnostics_lock.locked():
@@ -2107,6 +2117,25 @@ class MainWindow:
         if key == "xray_loglevel":
             self.xray_manager.set_loglevel(value)
         elif key == "xray_log_rotate_minutes":
+        elif key == "xray_log_enabled":
+            if not value:
+                self.xray_manager._remove_log_files()
+            else:
+                await self._show_notice(
+                    "Включён лог ядра: в нём остаются адреса соединений. "
+                    "Не оставляйте его включённым без необходимости."
+                )
+        elif key == "runtime_config_dump_enabled":
+            if not value:
+                try:
+                    (self.xray_manager.logs_dir / RUNTIME_CONFIG_DUMP).unlink(missing_ok=True)
+                except OSError as e:
+                    logger.debug("runtime dump remove: %s", e)
+            else:
+                await self._show_notice(
+                    "Включён дамп активного конфига: файл last-runtime-config.json "
+                    "будет лежать в логах. Не оставляйте его включённым без необходимости."
+                )
             self.xray_manager.set_log_rotate_minutes(int(value))
         elif key == "routing_set":
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
@@ -2145,6 +2174,8 @@ class MainWindow:
     async def _push_settings(self) -> None:
         payload = {
             "xray_loglevel":                   self.config.get("xray_loglevel", "warning"),
+            "xray_log_enabled":                bool(self.config.get("xray_log_enabled", False)),
+            "runtime_config_dump_enabled":     bool(self.config.get("runtime_config_dump_enabled", False)),
             "xray_log_rotate_minutes":         self.config.get("xray_log_rotate_minutes", 10),
             "network_watch_enabled":           bool(self.config.get("network_watch_enabled", True)),
             "network_watch_interval":          self.config.get("network_watch_interval", 2),
@@ -2577,6 +2608,25 @@ class MainWindow:
             " ".join(problems)
             + " Изменить это можно в настройках → Прокси. Подключиться всё равно?"
         )
+    def _diagnostics_insecure_warning(self) -> str | None:
+        """Предупреждение, если включены логи ядра или дамп конфига."""
+        problems: list[str] = []
+        if bool(self.config.get("xray_log_enabled", False)):
+            problems.append(
+                "Ведётся лог ядра: в нём остаются адреса соединений."
+            )
+        if bool(self.config.get("runtime_config_dump_enabled", False)):
+            problems.append(
+                "Сохраняется дамп активного конфига (last-runtime-config.json)."
+            )
+        if not problems:
+            return None
+        return (
+            " ".join(problems)
+            + " Это может раскрывать ваши соединения. Отключить можно в "
+            "настройках → Ядро. Подключиться всё равно?"
+        )
+
 
     async def _show_proxy_warning(self, message: str) -> None:
         js = (
@@ -2655,6 +2705,11 @@ class MainWindow:
                     if config_warning:
                         logger.info("Toggle: показано предупреждение о конфиге")
                         await self._show_proxy_warning(config_warning)
+                    diag_warning = self._diagnostics_insecure_warning()
+                    if diag_warning:
+                        logger.info("Toggle: показано предупреждение о диагностике")
+                        await self._show_proxy_warning(diag_warning)
+                        return
                         return
 
                 logger.info("Toggle: запускаю Xray с конфигом id=%s", record["id"])

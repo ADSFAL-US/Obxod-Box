@@ -21,6 +21,10 @@ DEFAULTS: dict[str, Any] = {
     "active_provider": None,
     "active_config_id": None,
     "xray_loglevel": "warning",
+    # Логи ядра и дамп runtime-конфига по умолчанию выключены: в них
+    # остаются детали соединений и копия конфига.
+    "xray_log_enabled": False,
+    "runtime_config_dump_enabled": False,
     "xray_log_rotate_minutes": 10,
     # ── Автопереподключение при смене сети ──
     "network_watch_enabled": True,

@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 CORE_VERSION_RE = re.compile(r"^Xray\s+(\S+)", re.MULTILINE)
 CORE_CACHE_DIRNAME = "cores"
+RUNTIME_META_DUMP = "last-runtime-meta.json"
 RUNTIME_CONFIG_DUMP = "last-runtime-config.json"
 
 
@@ -1124,11 +1125,12 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 "Прокси: listen=%s, auth=%s, user=%r",
                 proxy_listen, "on" if proxy_auth else "off", proxy_user,
             )
+        log_enabled = bool(self.app.config.get("xray_log_enabled", False))
 
         runtime["log"] = {
             "access": "none",
-            "error": str(self.log_file.resolve()),
-            "loglevel": self._config.get("loglevel", "warning"),
+            "error": str(self.log_file.resolve()) if log_enabled else "",
+            "loglevel": self._config.get("loglevel", "warning") if log_enabled else "none",
             "dnsLog": False,
         }
         self._current_mode = mode
@@ -1706,6 +1708,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             if old_size > 0:
                 logger.info("Лог перед стартом был %d байт — очищен", old_size)
         except OSError:
+        if not bool(self.app.config.get("xray_log_enabled", False)):
+            self._remove_log_files()
             pass
 
         # Статус выставляем до общения с supervisor: интерфейс должен
@@ -1811,11 +1815,39 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                     proc.kill()
         except Exception as e:
             logger.debug("android stop: %s", e)
+    def _remove_log_files(self) -> None:
+        """Удаляет файлы логов ядра, когда логирование выключено."""
+        for path in (self.log_file, self.logs_dir / "x-ray-stderr.log"):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.debug("Не удалось удалить %s: %s", path, e)
 
     def _dump_runtime_config(self, runtime: dict) -> None:
         """Сохраняет редактированную копию runtime-конфига в logs/.
 
+        Дамп создаётся только при включённой настройке; при выключенной
+        предыдущий файл удаляется.
         Пароль прокси заменяется на `***`, чтобы не лежать в открытом виде.
+        dump_path = self.logs_dir / RUNTIME_CONFIG_DUMP
+        try:
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / RUNTIME_META_DUMP).write_text(
+                json.dumps({
+                    "inbound_ports": _extract_inbound_ports(runtime),
+                    "had_tun": _has_tun(runtime),
+                    "mode": self._current_mode,
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except Exception as e:
+            logger.debug("Не удалось сохранить runtime-мету: %s", e)
+        if not bool(self.app.config.get("runtime_config_dump_enabled", False)):
+            try:
+                dump_path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.debug("Не удалось удалить runtime-конфиг: %s", e)
+            return
         """
         try:
             redacted = copy.deepcopy(runtime)
@@ -1829,7 +1861,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 if isinstance(settings.get("password"), str):
                     settings["password"] = "***"
             self.logs_dir.mkdir(parents=True, exist_ok=True)
-            (self.logs_dir / RUNTIME_CONFIG_DUMP).write_text(
+            dump_path.write_text(
                 json.dumps(redacted, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
@@ -2029,6 +2061,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # ------------------------------------------------------------------
     # Ротация логов
     # ------------------------------------------------------------------
+        if not bool(self.app.config.get("xray_log_enabled", False)):
+            self._remove_log_files()
+            return
     def _clean_logs(self) -> None:
         if not self.log_file.exists():
             return

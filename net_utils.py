@@ -679,17 +679,24 @@ TUN_GATEWAY_V4 = "172.19.0.1/30"
 TUN_GATEWAY_V6 = "fdfe:dcba:9876::1/126"
 
 
-def _build_tun_inbound() -> dict:
+def _build_tun_inbound(mobile: bool = False) -> dict:
+    settings: dict = {
+        "name": TUN_INTERFACE_NAME,
+        "mtu": 1500,
+    }
+    if not mobile:
+        # Десктоп: Xray сам настраивает маршруты и адреса интерфейса.
+        settings["gateway"] = [TUN_GATEWAY_V4, TUN_GATEWAY_V6]
+        settings["dns"] = ["1.1.1.1", "8.8.8.8"]
+        settings["autoSystemRoutingTable"] = ["0.0.0.0/0", "::/0"]
+    # Android: адрес, маршруты и DNS задаёт VpnService, fd приходит из
+    # XRAY_TUN_FD. autoOutboundsInterface там не поддерживается ("auto"
+    # ядро отвергает), а без него outbound-сокеты идут по системному
+    # маршруту — это то, что нужно, т.к. приложение исключено из VPN.
     return {
         "tag": TUN_INBOUND_TAG,
         "protocol": "tun",
-        "settings": {
-            "name": TUN_INTERFACE_NAME,
-            "MTU": 1500,
-            "gateway": [TUN_GATEWAY_V4, TUN_GATEWAY_V6],
-            "dns": ["1.1.1.1", "8.8.8.8"],
-            "autoSystemRoutingTable": ["0.0.0.0/0", "::/0"],
-        },
+        "settings": settings,
         "sniffing": {
             "enabled": True,
             "destOverride": ["http", "tls", "quic"],
@@ -743,7 +750,8 @@ def _resolve_tun_target(cfg: dict) -> tuple[str, str] | None:
     return None
 
 
-def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | None = None) -> dict:
+def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | None = None,
+                         mobile: bool = False) -> dict:
     import copy
     cfg = copy.deepcopy(xray_config)
 
@@ -764,9 +772,9 @@ def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | Non
     if want_tun:
         cfg.setdefault("inbounds", [])
         if not _has_tun_inbound(cfg):
-            tun = _build_tun_inbound()
+            tun = _build_tun_inbound(mobile=mobile)
             # Явно прописываем физический интерфейс для outbound-трафика Xray
-            if physical_iface:
+            if physical_iface and not mobile:
                 tun["settings"]["autoOutboundsInterface"] = physical_iface
             cfg["inbounds"].append(tun)
 

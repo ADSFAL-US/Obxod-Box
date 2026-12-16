@@ -53,8 +53,10 @@ def supports_system_tray() -> bool:
 
 def supports_tun() -> bool:
     """System-wide TUN/VPN interface."""
-    # Mobile uses platform VPN APIs (NetworkExtension / VpnService), not raw TUN from Python.
-    return get_platform() in (Platform.WINDOWS, Platform.LINUX, Platform.MACOS)
+    # Android: TUN создаёт VpnService, fd передаётся ядру (XRAY_TUN_FD).
+    return get_platform() in (
+        Platform.WINDOWS, Platform.LINUX, Platform.MACOS, Platform.ANDROID,
+    )
 
 
 def supports_winforms_tray() -> bool:

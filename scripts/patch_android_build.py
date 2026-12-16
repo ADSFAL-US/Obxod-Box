@@ -32,6 +32,32 @@ android {
 }
 """
 
+def patch_manifest(app_dir: Path) -> None:
+    path = app_dir / "src" / "main" / "AndroidManifest.xml"
+    text = path.read_text(encoding="utf-8")
+    changed = False
+    if "FOREGROUND_SERVICE" not in text:
+        text = text.replace(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" >',
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" >\n'
+            + VPN_PERMISSIONS,
+            1,
+        )
+        changed = True
+    if "android.permission.VIBRATE" not in text:
+        text = text.replace(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" >',
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" >\n'
+            '    <uses-permission android:name="android.permission.VIBRATE"/>\n',
+            1,
+        )
+        changed = True
+    if "ObxodVpnService" not in text:
+        text = text.replace("    </application>", VPN_SERVICE_XML + "    </application>", 1)
+        changed = True
+    if changed:
+        path.write_text(text, encoding="utf-8")
+        print(f"patched {path}")
 
 def patch_build_gradle(app_dir: Path) -> None:
     path = app_dir / "build.gradle"
@@ -67,6 +93,39 @@ def copy_jnilibs(app_dir: Path) -> None:
         shutil.copy2(src, dst)
         print(f"copied jniLibs/{rel}")
 
+def copy_java(app_dir: Path) -> None:
+    src_root = PACKAGING / "java"
+    if not src_root.exists():
+        return
+    dst_root = app_dir / "src" / "main" / "java"
+    for src in src_root.rglob("*.java"):
+        rel = src.relative_to(src_root)
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        print(f"copied java/{rel}")
+
+
+VPN_SERVICE_XML = """
+        <service
+            android:name="org.obxod.obxod_box.ObxodVpnService"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn" />
+        </service>
+"""
+
+VPN_PERMISSIONS = """    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+"""
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
@@ -78,6 +137,8 @@ def main(argv: list[str]) -> int:
         return 1
     patch_build_gradle(app_dir)
     copy_resources(app_dir)
+    copy_java(app_dir)
+    patch_manifest(app_dir)
     copy_jnilibs(app_dir)
     return 0
 

@@ -30,6 +30,7 @@
     stopping: "Отключение...",
     running: "Подключено",
     error: "Ошибка",
+    paused: "Пауза — нажмите, чтобы продолжить",
     network_down: "Нет сети — ждём подключения...",
   };
 
@@ -266,6 +267,8 @@
    */
   const defaultStatusAccent = {
     starting: "connecting",
+    // Пауза — та же «спящая» анимация, что и при потере сети.
+    paused: "waiting_net",
     network_down: "waiting_net",
     error: "error",
     // running / stopped — без loop
@@ -282,6 +285,7 @@
       "status-starting",
       "status-running",
       "status-error",
+      "status-paused",
       "status-network_down",
     ];
     statusClasses.forEach(function (c) {
@@ -402,7 +406,7 @@
       ctx.statusText.className =
         "status-text" +
         (st === "error" ? " error" : "") +
-        (st === "network_down" ? " network_down" : "");
+        (st === "network_down" || st === "paused" ? " network_down" : "");
     }
 
     // transition oneshots — до смены loop, чтобы connecting.exit не снёс DOM
@@ -435,7 +439,7 @@
     // которые приходят от poller'а (например, старый running после клика
     // на отключение). Финальный статус снимает блокировку.
     if (pendingTarget === "running") {
-      if (st === "running" || st === "error" || st === "network_down") {
+      if (st === "running" || st === "error" || st === "network_down" || st === "paused") {
         finishPending();
       } else if (st === "starting") {
         applyStatus(st, message || "Подключение...");
@@ -444,7 +448,7 @@
         return;
       }
     } else if (pendingTarget === "stopped") {
-      if (st === "stopped" || st === "error" || st === "network_down") {
+      if (st === "stopped" || st === "error" || st === "network_down" || st === "paused") {
         finishPending();
       } else {
         return;

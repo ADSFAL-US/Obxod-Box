@@ -413,6 +413,7 @@ jobs:
 
       - name: Create and build APK
         run: |
+          python scripts/patch_android_build.py android/gradle/app
           briefcase create android
           briefcase build android
 

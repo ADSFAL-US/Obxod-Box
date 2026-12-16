@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import re
+import signal
 import shutil
 import socket
 import ssl
@@ -28,6 +29,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import android_vpn
 import app_paths
 from net_utils import (
     SUPPORTED_XRAY_VERSIONS,
@@ -87,6 +89,7 @@ STATUS_STOPPING = "stopping"
 STATUS_STARTING = "starting"
 STATUS_RUNNING = "running"
 STATUS_ERROR = "error"
+STATUS_PAUSED = "paused"
 STATUS_NETWORK_DOWN = "network_down"
 
 _SKIP_INBOUND_PROTOS = {"dokodemo-door", "tunnel", "dns"}
@@ -158,6 +161,48 @@ def _port_open(host: str, port: int, timeout: float = 0.3) -> bool:
             return True
     except OSError:
         return False
+
+class _AdoptedCore:
+    """Ядро, запущенное прошлым процессом клиента.
+
+    После выгрузки клиента из памяти Xray остаётся жить (его держит
+    VpnService). При повторном открытии мы не можем получить Popen, но
+    можем управлять процессом по pid — этого достаточно для stop/status.
+    """
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            self.returncode = self.returncode if self.returncode is not None else -1
+            return self.returncode
+        except PermissionError:
+            return None
+        return None
+
+    def terminate(self) -> None:
+        try:
+            os.kill(self.pid, signal.SIGTERM)
+        except OSError as e:
+            logger.debug("adopted terminate: %s", e)
+
+    def kill(self) -> None:
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except OSError as e:
+            logger.debug("adopted kill: %s", e)
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = time.monotonic() + (timeout or 5.0)
+        while time.monotonic() < deadline:
+            if self.poll() is not None:
+                return self.returncode or 0
+            time.sleep(0.05)
+        return self.returncode or 0
 
 
 def _find_free_port() -> int | None:
@@ -1050,17 +1095,18 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # ------------------------------------------------------------------
     def _build_runtime_config(self, xray_config: dict) -> dict:
         from platform_info import is_mobile
+        mobile = is_mobile()
 
         mode = str(self.app.config.mode or "proxy").lower()
 
-        # Android/iOS: системный TUN недоступен без VpnService, поэтому
-        # TUN-режимы деградируют до локального прокси.
-        if is_mobile() and mode in ("tun", "both"):
-            logger.info("Мобильная платформа: режим %r → proxy", mode)
-            mode = "proxy"
-
-        if mode in ("tun", "both"):
-            if not is_admin():
+        if mode in ("tun", "both") and not mobile:
+            if mobile:
+                # Android: TUN создаёт VpnService, ядро читает его fd.
+                if not android_vpn.is_established():
+                    raise RuntimeError(
+                        "VPN-интерфейс не создан: разрешите подключение в системе."
+                    )
+            elif not is_admin():
                 if sys.platform == "win32":
                     raise RuntimeError(
                         "TUN-режим требует прав администратора. "
@@ -1085,7 +1131,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             physical_iface = self._get_physical_interface()
             logger.info("Физический интерфейс для outbound: %r", physical_iface)
 
-        runtime = apply_mode_to_config(xray_config, mode, physical_iface=physical_iface)
+        runtime = apply_mode_to_config(
+            xray_config, mode, physical_iface=physical_iface, mobile=mobile
+        )
         runtime = apply_transport_compat(runtime)
 
         # Без локального инбаунда ядру нечего слушать: UI не сможет
@@ -1539,10 +1587,55 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     # ------------------------------------------------------------------
     # Статус
+    def _adopt_android_core(self) -> bool:
+        """Подхватывает ядро, оставшееся от прошлого процесса клиента.
+
+        Клиент мог быть выгружен из памяти, а Xray продолжает работать под
+        VpnService. Popen восстановить нельзя, но pid известен сервису —
+        этого хватает, чтобы остановить ядро и показать статус.
+        """
+        if getattr(self, "_android_proc", None) is not None:
+            return True
+        pid = android_vpn.core_pid()
+        if pid <= 0:
+            return False
+        adopted = _AdoptedCore(pid)
+        if adopted.poll() is not None:
+            android_vpn.set_core_pid(0)
+            return False
+        self._android_proc = adopted
+        # Порты и режим берём из последнего сохранённого runtime-конфига,
+        # а если дамп выключен — из минимальной меты без секретов.
+        try:
+            dump = self.logs_dir / RUNTIME_CONFIG_DUMP
+            runtime = json.loads(dump.read_text(encoding="utf-8"))
+            self._runtime_config = runtime
+            self._current_inbound_ports = _extract_inbound_ports(runtime)
+            self._current_had_tun = _has_tun(runtime)
+            self._current_mode = str(self.app.config.mode or "proxy").lower()
+        except Exception as e:
+            logger.debug("adopt: не удалось прочитать runtime-конфиг: %s", e)
+            try:
+                meta = json.loads(
+                    (self.logs_dir / RUNTIME_META_DUMP).read_text(encoding="utf-8")
+                )
+                self._current_inbound_ports = [
+                    int(p) for p in meta.get("inbound_ports") or []
+                ]
+                self._current_had_tun = bool(meta.get("had_tun"))
+                self._current_mode = str(meta.get("mode") or "proxy").lower()
+            except Exception as e2:
+                logger.debug("adopt: не удалось прочитать runtime-мету: %s", e2)
+        logger.info("Подхвачено работающее ядро Xray (pid=%d)", pid)
+        self._set_status(STATUS_RUNNING, "Xray работает")
+        return True
+
     # ------------------------------------------------------------------
     def _refresh(self) -> None:
         from platform_info import is_mobile
 
+            if getattr(self, "_android_proc", None) is None:
+                self._adopt_android_core()
         if is_mobile():
             proc = getattr(self, "_android_proc", None)
             if (
@@ -1638,6 +1731,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         from platform_info import is_mobile
 
         if is_mobile():
+            if proc is None:
+                self._adopt_android_core()
+                proc = getattr(self, "_android_proc", None)
             proc = getattr(self, "_android_proc", None)
             if proc is None:
                 return {"running": False, "pid": None, "exit_code": None}
@@ -1664,6 +1760,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     def set_network_down(self) -> None:
         self._set_status(STATUS_NETWORK_DOWN, "Нет сети")
+    def set_status_paused(self) -> None:
+        """Пауза из уведомления: ядро остановлено, TUN снят."""
+        self._set_status(STATUS_PAUSED, "Пауза")
+
 
     def _set_status(self, status: str, message: str = "") -> None:
         if self._status == status and self._status_message == message:
@@ -1755,6 +1855,16 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         """
         self._android_stop_proc()
         env = os.environ.copy()
+        pass_fds: tuple[int, ...] = ()
+        if self._current_had_tun:
+            fd = android_vpn.tun_fd()
+            if fd < 0:
+                raise RuntimeError("VPN-интерфейс не создан — TUN недоступен")
+            env["XRAY_TUN_FD"] = str(fd)
+            # Popen по умолчанию закрывает все fd, кроме 0-2: без pass_fds
+            # ядро получает мёртвый номер и падает с exit=255.
+            pass_fds = (fd,)
+            logger.info("TUN: передаю ядру fd=%d", fd)
         env["XRAY_LOCATION_ASSET"] = str(self.geo_dir.resolve())
         cfg_json = json.dumps(runtime, ensure_ascii=False)
         try:
@@ -1771,6 +1881,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 stderr=stderr_file,
                 text=True,
                 encoding="utf-8",
+                pass_fds=pass_fds,
                 errors="replace",
             )
         except Exception as e:
@@ -1790,12 +1901,14 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             self._set_status(STATUS_ERROR, f"Не удалось передать конфиг ядру: {e}")
             raise
         self._android_proc = proc
+        android_vpn.set_core_pid(proc.pid)
         self._android_stderr = stderr_file if stderr_file is not subprocess.DEVNULL else None
         logger.info("Xray (Android) запущен напрямую, pid=%s", proc.pid)
         self._schedule_on_loop(self._post_start_on_loop)
 
     def _android_stop_proc(self) -> None:
         proc = getattr(self, "_android_proc", None)
+        android_vpn.set_core_pid(0)
         self._android_proc = None
         stderr_file = getattr(self, "_android_stderr", None)
         self._android_stderr = None

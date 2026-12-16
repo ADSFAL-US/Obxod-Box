@@ -35,8 +35,8 @@ class InstallerGUI:
         self.root.title("Obxod-BOX Setup")
         self.root.geometry("550x550")
         self.root.resizable(False, False)
-        self._apply_window_icon()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._apply_window_icon()
 
         # Center window
         self.center_window()
@@ -48,6 +48,7 @@ class InstallerGUI:
         self.run_after_install_var = tk.BooleanVar(value=restart)
 
         self.setup_ui()
+
     def _apply_window_icon(self):
         """Иконка окна установщика (assets/icon.ico рядом с приложением)."""
         icon = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
@@ -57,7 +58,6 @@ class InstallerGUI:
             self.root.iconbitmap(default=str(icon))
         except tk.TclError:
             pass
-
 
     def center_window(self):
         """Center the window on screen."""

@@ -1,63 +1,4 @@
 """Xray process manager.
-    def query_traffic(self) -> tuple[int, int]:
-        """(uplink, downlink) в байтах по TUN-инбаунду.
-
-        Ядро отдаёт счётчики только через gRPC-API, поэтому запускаем
-        `xray api statsquery` — короткоживущий процесс на каждый запрос.
-        """
-        if not self._current_had_tun:
-            return 0, 0
-        if self._api_socket:
-            server = f"unix://{self._api_socket}"
-        else:
-            server = f"127.0.0.1:{self._api_port}"
-        try:
-            result = subprocess.run(
-                [
-                    str(self.xray_exe), "api", "statsquery",
-                    f"--server={server}",
-                    "-pattern", "inbound>>>obxod-tun-in>>>traffic",
-                ],
-                capture_output=True, text=True, timeout=4, check=False,
-                cwd=str(self.geo_dir),
-                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
-            )
-        except Exception as e:
-            logger.debug("query_traffic: %s", e)
-            return 0, 0
-        up = down = 0
-        try:
-            data = json.loads(result.stdout or "{}")
-        except ValueError:
-            logger.debug("query_traffic: не JSON: %r", (result.stdout or "")[:200])
-            return 0, 0
-        for item in data.get("stat") or []:
-            name = str(item.get("name") or "")
-            value = item.get("value")
-            if not isinstance(value, int):
-                continue
-            if name.endswith(">>>uplink"):
-                up = value
-            elif name.endswith(">>>downlink"):
-                down = value
-        return up, down
-
-    def _cleanup_api_socket(self) -> None:
-        """Удаляет залипший unix-сокет API перед стартом ядра.
-
-        Go не переиспользует существующий файл сокета: после аварийного
-        завершения ядра Xray падает с «address already in use».
-        """
-        if not self._api_socket:
-            return
-        for path in (self._api_socket, self._api_socket + ".lock"):
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                logger.debug("Не удалось удалить %s: %s", path, e)
-
 
 CROSS-PLATFORM NOTES:
 - Desktop (Win/Linux/macOS): supervisor + local xray binary; TUN via wintun (Win) or native tun (Linux).
@@ -69,14 +10,15 @@ CROSS-PLATFORM NOTES:
 
 import asyncio
 import atexit
+import base64
 import copy
 import json
 import logging
 import os
 import random
 import re
-import signal
 import shutil
+import signal
 import socket
 import ssl
 import statistics
@@ -88,8 +30,8 @@ import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import android_vpn
 import app_paths
+import android_vpn
 from net_utils import (
     SUPPORTED_XRAY_VERSIONS,
     apply_mode_to_config,
@@ -100,9 +42,9 @@ from net_utils import (
     download_wintun,
     download_xray,
     download_xray_version,
+    ensure_proxy_inbound,
     ensure_stats_api,
     pick_proxy_port,
-    ensure_proxy_inbound,
     is_admin,
     load_routing_set,
     xray_binary_name,
@@ -113,8 +55,8 @@ logger = logging.getLogger(__name__)
 
 CORE_VERSION_RE = re.compile(r"^Xray\s+(\S+)", re.MULTILINE)
 CORE_CACHE_DIRNAME = "cores"
-RUNTIME_META_DUMP = "last-runtime-meta.json"
 RUNTIME_CONFIG_DUMP = "last-runtime-config.json"
+RUNTIME_META_DUMP = "last-runtime-meta.json"
 
 
 def probe_core_version(exe_path: Path, timeout: float = 5.0) -> str | None:
@@ -150,8 +92,8 @@ STATUS_STOPPING = "stopping"
 STATUS_STARTING = "starting"
 STATUS_RUNNING = "running"
 STATUS_ERROR = "error"
-STATUS_PAUSED = "paused"
 STATUS_NETWORK_DOWN = "network_down"
+STATUS_PAUSED = "paused"
 
 _SKIP_INBOUND_PROTOS = {"dokodemo-door", "tunnel", "dns"}
 
@@ -222,6 +164,15 @@ def _port_open(host: str, port: int, timeout: float = 0.3) -> bool:
             return True
     except OSError:
         return False
+
+
+def _proxy_auth_header(username: str, password: str) -> str:
+    """Заголовок Basic-авторизации для локального прокси."""
+    token = base64.b64encode(
+        f"{username}:{password}".encode("utf-8")
+    ).decode("ascii")
+    return f"Proxy-Authorization: Basic {token}\r\n"
+
 
 class _AdoptedCore:
     """Ядро, запущенное прошлым процессом клиента.
@@ -475,11 +426,13 @@ class _PingSession:
     MAX_DRAIN_BYTES = 256 * 1024
     MAX_HEAD_BYTES = 64 * 1024
 
-    def __init__(self, proxy_port: int, url: str, timeout: float):
+    def __init__(self, proxy_port: int, url: str, timeout: float,
+                 auth_header: str = ""):
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"Некорректный ping-URL: {url!r}")
         self.proxy_port = proxy_port
+        self.auth_header = auth_header
         self.scheme = parsed.scheme
         self.host = parsed.hostname
         self.target_port = parsed.port or (443 if self.scheme == "https" else 80)
@@ -511,6 +464,7 @@ class _PingSession:
                     (
                         f"CONNECT {authority} HTTP/1.1\r\n"
                         f"Host: {authority}\r\n"
+                        f"{self.auth_header}"
                         "Proxy-Connection: keep-alive\r\n\r\n"
                     ).encode("ascii")
                 )
@@ -561,6 +515,7 @@ class _PingSession:
         head = (
             f"GET {target} HTTP/1.1\r\n"
             f"Host: {self.host}\r\n"
+            f"{self.auth_header}"
             f"User-Agent: {PING_USER_AGENT}\r\n"
             "Accept: */*\r\n"
             "Accept-Encoding: identity\r\n"
@@ -753,10 +708,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._runtime_config: dict = {}
         self._last_exit_code: int | None = None
         # Порт локального прокси (может отличаться от 10808, если тот занят).
+        self.proxy_port: int = 10808
         self._api_port: int = 10809
         # На Unix-платформах API слушает unix-сокет, а не TCP-порт.
         self._api_socket: str | None = None
-        self.proxy_port: int = 10808
 
         self._last_raw_config: dict | None = None
 
@@ -1159,11 +1114,11 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # ------------------------------------------------------------------
     def _build_runtime_config(self, xray_config: dict) -> dict:
         from platform_info import is_mobile
-        mobile = is_mobile()
 
+        mobile = is_mobile()
         mode = str(self.app.config.mode or "proxy").lower()
 
-        if mode in ("tun", "both") and not mobile:
+        if mode in ("tun", "both"):
             if mobile:
                 # Android: TUN создаёт VpnService, ядро читает его fd.
                 if not android_vpn.is_established():
@@ -1191,7 +1146,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                     ) from e
 
         physical_iface = None
-        if mode in ("tun", "both"):
+        if mode in ("tun", "both") and not mobile:
             physical_iface = self._get_physical_interface()
             logger.info("Физический интерфейс для outbound: %r", physical_iface)
 
@@ -1205,6 +1160,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         if mode in ("proxy", "both"):
             runtime = ensure_proxy_inbound(runtime)
             runtime = self._remap_busy_proxy_ports(runtime)
+
         # Счётчики трафика для уведомления VPN: ядро отдаёт их только через API.
         # На Unix-платформах (Linux/Android) API доступен только через
         # unix-сокет в приватном каталоге — TCP-порт слушать нельзя, иначе
@@ -1217,7 +1173,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             self._api_socket = None
             self._api_port = pick_proxy_port(self.proxy_port + 1)
             runtime = ensure_stats_api(runtime, self._api_port)
-
 
         routing_set = self.app.config.get("routing_set")
         if routing_set and self.app.config.get("routing_enabled", True):
@@ -1250,8 +1205,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 "Прокси: listen=%s, auth=%s, user=%r",
                 proxy_listen, "on" if proxy_auth else "off", proxy_user,
             )
-        log_enabled = bool(self.app.config.get("xray_log_enabled", False))
 
+        log_enabled = bool(self.app.config.get("xray_log_enabled", False))
         runtime["log"] = {
             "access": "none",
             "error": str(self.log_file.resolve()) if log_enabled else "",
@@ -1366,7 +1321,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             "settings": {"auth": "noauth", "udp": False},
             "sniffing": {"enabled": False},
         }]
-
         cfg["log"] = {
             "access": "none",
             "error": "",
@@ -1398,7 +1352,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             try:
                 proc = subprocess.Popen(
                     [str(self.xray_exe), "run", "-c", "stdin:"],
-                    cwd=str(self.bin_dir),
+                    cwd=str(self.geo_dir),
                     env=env,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
@@ -1471,9 +1425,15 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             )
 
         proc, port = self._spawn_ping_xray(xray_config, timeout)
+        auth_header = ""
+        if bool(self.app.config.get("proxy_auth_enabled", True)):
+            user = str(self.app.config.get("proxy_username", "obxod"))
+            pwd = str(self.app.config.get("proxy_password", ""))
+            if user and pwd:
+                auth_header = _proxy_auth_header(user, pwd)
         try:
             samples, sent, last_error = self._ping_http_samples(
-                port, url, opts, timeout, warmup_extra
+                port, url, opts, timeout, warmup_extra, auth_header
             )
         finally:
             try:
@@ -1494,8 +1454,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         opts: dict,
         timeout: float,
         warmup_extra: float = 0.0,
+        auth_header: str = "",
     ) -> tuple[list[float], int, Exception | None]:
-        session = _PingSession(port, url, timeout)
+        session = _PingSession(port, url, timeout, auth_header)
         jumped = 0
         sent = 0
         last_error: Exception | None = None
@@ -1664,6 +1625,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     # ------------------------------------------------------------------
     # Статус
+    # ------------------------------------------------------------------
     def _adopt_android_core(self) -> bool:
         """Подхватывает ядро, оставшееся от прошлого процесса клиента.
 
@@ -1707,13 +1669,12 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._set_status(STATUS_RUNNING, "Xray работает")
         return True
 
-    # ------------------------------------------------------------------
     def _refresh(self) -> None:
         from platform_info import is_mobile
 
+        if is_mobile():
             if getattr(self, "_android_proc", None) is None:
                 self._adopt_android_core()
-        if is_mobile():
             proc = getattr(self, "_android_proc", None)
             if (
                 proc is not None
@@ -1808,9 +1769,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         from platform_info import is_mobile
 
         if is_mobile():
-            if proc is None:
-                self._adopt_android_core()
-                proc = getattr(self, "_android_proc", None)
             proc = getattr(self, "_android_proc", None)
             if proc is None:
                 return {"running": False, "pid": None, "exit_code": None}
@@ -1837,10 +1795,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     def set_network_down(self) -> None:
         self._set_status(STATUS_NETWORK_DOWN, "Нет сети")
+
     def set_status_paused(self) -> None:
         """Пауза из уведомления: ядро остановлено, TUN снят."""
         self._set_status(STATUS_PAUSED, "Пауза")
-
 
     def _set_status(self, status: str, message: str = "") -> None:
         if self._status == status and self._status_message == message:
@@ -1885,9 +1843,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             if old_size > 0:
                 logger.info("Лог перед стартом был %d байт — очищен", old_size)
         except OSError:
+            pass
         if not bool(self.app.config.get("xray_log_enabled", False)):
             self._remove_log_files()
-            pass
 
         # Статус выставляем до общения с supervisor: интерфейс должен
         # показывать анимацию сразу, не ожидая ответа ядра.
@@ -1930,9 +1888,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         Supervisor на Android недоступен (нет отдельного python-процесса),
         поэтому процессом управляет сам клиент.
         """
-        self._cleanup_api_socket()
         self._android_stop_proc()
+        self._cleanup_api_socket()
         env = os.environ.copy()
+        env["XRAY_LOCATION_ASSET"] = str(self.geo_dir.resolve())
         pass_fds: tuple[int, ...] = ()
         if self._current_had_tun:
             fd = android_vpn.tun_fd()
@@ -1943,7 +1902,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             # ядро получает мёртвый номер и падает с exit=255.
             pass_fds = (fd,)
             logger.info("TUN: передаю ядру fd=%d", fd)
-        env["XRAY_LOCATION_ASSET"] = str(self.geo_dir.resolve())
         cfg_json = json.dumps(runtime, ensure_ascii=False)
         try:
             stderr_file = open(self.logs_dir / "x-ray-stderr.log", "wb")
@@ -1959,8 +1917,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 stderr=stderr_file,
                 text=True,
                 encoding="utf-8",
-                pass_fds=pass_fds,
                 errors="replace",
+                pass_fds=pass_fds,
             )
         except Exception as e:
             self._set_status(STATUS_ERROR, f"Не удалось запустить ядро: {e}")
@@ -1979,15 +1937,15 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             self._set_status(STATUS_ERROR, f"Не удалось передать конфиг ядру: {e}")
             raise
         self._android_proc = proc
-        android_vpn.set_core_pid(proc.pid)
         self._android_stderr = stderr_file if stderr_file is not subprocess.DEVNULL else None
+        android_vpn.set_core_pid(proc.pid)
         logger.info("Xray (Android) запущен напрямую, pid=%s", proc.pid)
         self._schedule_on_loop(self._post_start_on_loop)
 
     def _android_stop_proc(self) -> None:
         proc = getattr(self, "_android_proc", None)
-        android_vpn.set_core_pid(0)
         self._android_proc = None
+        android_vpn.set_core_pid(0)
         stderr_file = getattr(self, "_android_stderr", None)
         self._android_stderr = None
         if stderr_file is not None:
@@ -2006,6 +1964,66 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                     proc.kill()
         except Exception as e:
             logger.debug("android stop: %s", e)
+
+    def query_traffic(self) -> tuple[int, int]:
+        """(uplink, downlink) в байтах по TUN-инбаунду.
+
+        Ядро отдаёт счётчики только через gRPC-API, поэтому запускаем
+        `xray api statsquery` — короткоживущий процесс на каждый запрос.
+        """
+        if not self._current_had_tun:
+            return 0, 0
+        if self._api_socket:
+            server = f"unix://{self._api_socket}"
+        else:
+            server = f"127.0.0.1:{self._api_port}"
+        try:
+            result = subprocess.run(
+                [
+                    str(self.xray_exe), "api", "statsquery",
+                    f"--server={server}",
+                    "-pattern", "inbound>>>obxod-tun-in>>>traffic",
+                ],
+                capture_output=True, text=True, timeout=4, check=False,
+                cwd=str(self.geo_dir),
+                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
+            )
+        except Exception as e:
+            logger.debug("query_traffic: %s", e)
+            return 0, 0
+        up = down = 0
+        try:
+            data = json.loads(result.stdout or "{}")
+        except ValueError:
+            logger.debug("query_traffic: не JSON: %r", (result.stdout or "")[:200])
+            return 0, 0
+        for item in data.get("stat") or []:
+            name = str(item.get("name") or "")
+            value = item.get("value")
+            if not isinstance(value, int):
+                continue
+            if name.endswith(">>>uplink"):
+                up = value
+            elif name.endswith(">>>downlink"):
+                down = value
+        return up, down
+
+    def _cleanup_api_socket(self) -> None:
+        """Удаляет залипший unix-сокет API перед стартом ядра.
+
+        Go не переиспользует существующий файл сокета: после аварийного
+        завершения ядра Xray падает с «address already in use».
+        """
+        if not self._api_socket:
+            return
+        for path in (self._api_socket, self._api_socket + ".lock"):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logger.debug("Не удалось удалить %s: %s", path, e)
+
     def _remove_log_files(self) -> None:
         """Удаляет файлы логов ядра, когда логирование выключено."""
         for path in (self.log_file, self.logs_dir / "x-ray-stderr.log"):
@@ -2017,9 +2035,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     def _dump_runtime_config(self, runtime: dict) -> None:
         """Сохраняет редактированную копию runtime-конфига в logs/.
 
+        Пароль прокси заменяется на `***`, чтобы не лежать в открытом виде.
         Дамп создаётся только при включённой настройке; при выключенной
         предыдущий файл удаляется.
-        Пароль прокси заменяется на `***`, чтобы не лежать в открытом виде.
+        """
         dump_path = self.logs_dir / RUNTIME_CONFIG_DUMP
         try:
             self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -2039,7 +2058,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             except OSError as e:
                 logger.debug("Не удалось удалить runtime-конфиг: %s", e)
             return
-        """
         try:
             redacted = copy.deepcopy(runtime)
             for inbound in redacted.get("inbounds") or []:
@@ -2236,6 +2254,9 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
         if is_mobile():
             proc = getattr(self, "_android_proc", None)
+            if proc is None:
+                self._adopt_android_core()
+                proc = getattr(self, "_android_proc", None)
             return proc is not None and proc.poll() is None
         self._refresh()
         client = self._supervisor_client
@@ -2252,10 +2273,10 @@ class XrayManager:  # pylint: disable=too-many-public-methods
     # ------------------------------------------------------------------
     # Ротация логов
     # ------------------------------------------------------------------
+    def _clean_logs(self) -> None:
         if not bool(self.app.config.get("xray_log_enabled", False)):
             self._remove_log_files()
             return
-    def _clean_logs(self) -> None:
         if not self.log_file.exists():
             return
 

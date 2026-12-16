@@ -21,11 +21,11 @@ DEFAULTS: dict[str, Any] = {
     "active_provider": None,
     "active_config_id": None,
     "xray_loglevel": "warning",
+    "xray_log_rotate_minutes": 10,
     # Логи ядра и дамп runtime-конфига по умолчанию выключены: в них
     # остаются детали соединений и копия конфига.
     "xray_log_enabled": False,
     "runtime_config_dump_enabled": False,
-    "xray_log_rotate_minutes": 10,
     # ── Автопереподключение при смене сети ──
     "network_watch_enabled": True,
     "network_watch_interval": 2,
@@ -75,6 +75,7 @@ DEFAULTS: dict[str, Any] = {
     "xray_version_pending_choice": None,
     "xray_snapshot": None,
     # ── онбординг первого запуска ──
+    "onboarding_completed": False,
     # ── просьба поставить звезду на GitHub ──
     # Показывается один раз при первом подключении; «Не сейчас» ставит флаг.
     "star_prompt_dismissed": False,
@@ -86,7 +87,6 @@ DEFAULTS: dict[str, Any] = {
     "debug_grants": [],
     # Долговременные сессии MCP: [{username, token, created_at}]
     "debug_sessions": [],
-    "onboarding_completed": False,
 }
 
 
@@ -111,8 +111,8 @@ class Config:
                 merged[key] = file_data[key]
 
         self._validate(merged)
-        need_save = self._ensure_debug_config(merged) or need_save
         need_save = self._ensure_proxy_credentials(merged)
+        need_save = self._ensure_debug_config(merged) or need_save
         self._data = merged
         if need_save:
             self.save()
@@ -204,6 +204,7 @@ class Config:
         password = self._generate_proxy_password()
         self._data["proxy_password"] = password
         self.save()
+        return password
 
     def _ensure_debug_config(self, data: dict[str, Any]) -> bool:
         """Гарантирует корректные настройки debug-сервера."""
@@ -232,4 +233,3 @@ class Config:
                 data["debug_sessions"] = clean
                 changed = True
         return changed
-        return password

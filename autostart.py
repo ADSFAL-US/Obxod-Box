@@ -50,8 +50,8 @@ def _linux_desktop_entry(background: bool) -> str:
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=Obxod-BOX\n"
-        f"Icon={app_paths.assets_dir() / 'icon.png'}\n"
         f"Exec={exec_line}\n"
+        f"Icon={app_paths.assets_dir() / 'icon.png'}\n"
         "X-GNOME-Autostart-enabled=true\n"
     )
 

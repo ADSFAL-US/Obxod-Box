@@ -110,6 +110,7 @@
 
   function installCursorZone() {
     zoneEl = document.getElementById("cube-root");
+
     // На тач-устройствах курсора нет — зона реакции на мышь не нужна,
     // взглядом управляет cube.js по касаниям.
     var coarse = false;
@@ -119,7 +120,6 @@
       coarse = false;
     }
     if (coarse) return;
-
 
     document.addEventListener("mousemove", function (e) {
       if (e.__obxodSynthetic) return;
@@ -496,9 +496,9 @@
 
     document.body.classList.add("onboarding");
     document.body.classList.remove("onboarding-leaving", "ui-reveal");
+
     // просьба о звезде не должна висеть поверх онбординга
     if (typeof window.obHideStarPrompt === "function") window.obHideStarPrompt();
-
 
     // в онбординге клик по кубу не должен дёргать подключение
     if (C) {

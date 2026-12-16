@@ -15,15 +15,15 @@ icon = "assets/logo500x500"
 sources = [
     "obxod_box",
     "main.py", "main_window.py", "loading_window.py", "config.py",
-    "android_vpn.py", "android_back.py", "android_shake.py", "debug_server.py",
     "app_paths.py", "app_restart.py", "autostart.py", "auto_update.py",
+    "android_vpn.py", "android_back.py", "android_shake.py", "debug_server.py",
     "dotnet_runtime.py", "network_diagnostics.py", "network_watcher.py",
     "net_utils.py", "platform_info.py", "platform_tray.py",
-    "geo_index.py", "routing_store.py",
     "runtime_utils.py", "single_instance.py", "ui_watchdog.py",
+    "geo_index.py", "routing_store.py",
     "version.py", "xray_errors.py", "xray_manager.py", "xray_supervisor.py",
-    "cfg/routing/RU-gov-direct.json",
     "assets", "cfg/routing/RU-auto-routing.json",
+    "cfg/routing/RU-gov-direct.json",
 ]
 # Десктопные сборки берут зависимости из requirements.txt, а не из Briefcase.
 # Мета-пакет `toga` здесь нельзя: он тянет toga-gtk (pycairo), который под

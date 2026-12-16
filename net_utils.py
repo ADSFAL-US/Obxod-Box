@@ -931,6 +931,7 @@ PROXY_INBOUND_PROTOS = frozenset({"socks", "http", "mixed"})
 PROXY_DEFAULT_PORT = 10808
 PROXY_PORT_RANGE = (10808, 10908)
 
+
 def local_ipv4() -> str:
     """LAN-адрес устройства (для инструкции MCP-агенту).
 
@@ -949,7 +950,6 @@ def local_ipv4() -> str:
     except OSError:
         pass
     return "127.0.0.1"
-
 
 
 def _port_is_free(port: int) -> bool:
@@ -999,6 +999,7 @@ def ensure_proxy_inbound(config: dict, port: int | None = None) -> dict:
         "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]},
     })
     return config
+
 
 def ensure_stats_api(
     config: dict,
@@ -1061,7 +1062,6 @@ def ensure_stats_api(
             "outboundTag": "api",
         })
     return config
-
 
 
 def apply_proxy_security(

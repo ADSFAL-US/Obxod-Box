@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <style>
+  html { color-scheme: dark; }
   /* Мобильный WebView рисует серый/синий прямоугольник поверх нажатого
      элемента — на круглых кнопках он торчит квадратом. Гасим подсветку. */
   * {
     -webkit-tap-highlight-color: transparent;
     -webkit-touch-callout: none;
   }
-  html { color-scheme: dark; }
   body {
     margin: 0; padding: 0;
     background: #2d2d2d;
@@ -29,6 +29,7 @@
        чтобы его можно было нажать при открытых настройках. */
     --panel-w: min(420px, calc(100vw - 200px));
     --panel-shift: calc(var(--panel-w) / 2);
+    --pickers-w: clamp(300px, 70vw, 560px);
 
     /* Кривые Nothing OS 5.0 (Material 3 emphasized, сняты с framework-res):
        вход элемента — emphasized decelerate, выход — accelerate. */
@@ -37,7 +38,6 @@
     --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
     --dur-in: 0.42s;
     --dur-out: 0.3s;
-    --pickers-w: clamp(300px, 70vw, 560px);
   }
 
   /* Узкое окно: на две колонки места нет — панель на всю ширину,
@@ -705,9 +705,9 @@
     visibility: hidden;
   }
   /* корень не перехватывает клики: куб и тоггл остаются рабочими */
+  .settings-root.open { visibility: visible; }
   /* Панель тянется пальцем до открытия — корень должен быть виден сразу. */
   .settings-root.dragging { visibility: visible; }
-  .settings-root.open { visibility: visible; }
 
   /* затемнение только у края панели — рабочая область справа остаётся видимой */
   .settings-backdrop {
@@ -1030,6 +1030,7 @@
     word-break: break-all;
   }
   .settings-hint.warn { color: #e0b341; }
+  .settings-hint.error { color: #e05a5a; }
 
   .debug-grants {
     display: flex;
@@ -1078,7 +1079,6 @@
     cursor: pointer;
   }
   .debug-grant-revoke:hover { background: #666; }
-  .settings-hint.error { color: #e05a5a; }
   .settings-tab.active::before {
     content: '';
     position: absolute;
@@ -1396,16 +1396,6 @@
       </div>
     </div>
   </div>
-  <div class="modal-overlay" id="noticeModal">
-    <div class="modal-content">
-      <h3>Предупреждение</h3>
-      <div class="diag-summary" id="noticeText"></div>
-      <div class="modal-actions">
-        <button class="btn-submit" onclick="closeNotice()">Понятно</button>
-      </div>
-    </div>
-  </div>
-
 
   <div class="modal-overlay" id="diagModal">
     <div class="modal-content diag-content">
@@ -1428,6 +1418,16 @@
       <div class="modal-actions">
         <button class="btn-cancel" onclick="cancelProxyWarning()">Отмена</button>
         <button class="btn-submit" onclick="continueProxyWarning()">Всё равно подключиться</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="noticeModal">
+    <div class="modal-content">
+      <h3>Предупреждение</h3>
+      <div class="diag-summary" id="noticeText"></div>
+      <div class="modal-actions">
+        <button class="btn-submit" onclick="closeNotice()">Понятно</button>
       </div>
     </div>
   </div>
@@ -1539,8 +1539,8 @@
         <div class="settings-rail-sep"></div>
         <div class="settings-tab advanced" data-tab="proxy">Прокси</div>
         <div class="settings-tab advanced" data-tab="ping">Пинг</div>
-        <div class="settings-tab advanced" data-tab="debug">MCP</div>
         <div class="settings-tab advanced" data-tab="core">Ядро</div>
+        <div class="settings-tab advanced" data-tab="debug">MCP</div>
         <div class="settings-rail-spacer"></div>
         <div class="settings-tab about" data-tab="about">О приложении</div>
       </div>
@@ -1651,50 +1651,6 @@
             </div>
           </div>
         </div>
-        <div class="settings-page" data-page="debug">
-          <h3>MCP</h3>
-          <div class="settings-section">
-            <div class="settings-section-title">MCP-сервер</div>
-            <div class="settings-item">
-              <label for="setDebugEnabled">Разрешить подключение агента</label>
-              <label class="switch">
-                <input type="checkbox" id="setDebugEnabled">
-                <span></span>
-              </label>
-            </div>
-            <div class="settings-item">
-              <label for="setDebugPort">Порт</label>
-              <input type="number" id="setDebugPort" min="1024" max="65535" step="1">
-            </div>
-            <div class="settings-hint" id="debugHint">
-              Локальный HTTP-сервер слушает 127.0.0.1. Агент запрашивает доступ —
-              в приложении появляется окно подтверждения с именем и сроком.
-              На Android пробросьте порт: adb forward tcp:2831 tcp:2831.
-            </div>
-          </div>
-
-          <div id="mcpDetails">
-            <div class="settings-section">
-              <div class="settings-section-title">Активные доступы</div>
-              <div id="debugGrantsList" class="debug-grants"></div>
-              <div class="settings-hint" id="debugGrantsEmpty">Нет выданных доступов.</div>
-            </div>
-
-            <div class="settings-section">
-              <div class="settings-section-title">Долговременные сессии</div>
-              <div id="debugSessionsList" class="debug-grants"></div>
-              <div class="settings-hint" id="debugSessionsEmpty">Нет активных сессий.</div>
-            </div>
-
-            <div class="settings-actions">
-              <button type="button" class="btn-cancel" onclick="copyMcpInstruction()">
-                Скопировать инструкцию для агента
-              </button>
-            </div>
-            <div class="settings-hint" id="mcpInstructionHint"></div>
-          </div>
-        </div>
-
 
         <div class="settings-page" data-page="routing">
           <h3>Маршрутизация</h3>
@@ -1854,6 +1810,7 @@
 
         <div class="settings-page" data-page="core">
           <h3>Ядро</h3>
+          <div class="settings-section">
             <div class="settings-item">
               <label for="setXrayLogEnabled">Вести лог ядра</label>
               <label class="switch">
@@ -1866,7 +1823,6 @@
               сайты вы посещаете. Включайте только для диагностики.
             </div>
 
-          <div class="settings-section">
             <div class="settings-item">
               <label for="setLoglevel">Уровень логирования</label>
               <select id="setLoglevel">
@@ -1883,6 +1839,7 @@
               <input type="number" id="setLogRotate" min="1" max="1440" step="1">
             </div>
           </div>
+
           <div class="settings-section">
             <div class="settings-section-title">Дамп конфигурации</div>
             <div class="settings-item">
@@ -1897,7 +1854,6 @@
               ядра (пароль прокси маскируется). Включайте только для диагностики.
             </div>
           </div>
-
 
           <div class="settings-section">
             <div class="settings-section-title">Диагностика</div>
@@ -1921,6 +1877,50 @@
               </div>
               <pre id="xrayLogPre" class="core-pre"></pre>
             </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="debug">
+          <h3>MCP</h3>
+          <div class="settings-section">
+            <div class="settings-section-title">MCP-сервер</div>
+            <div class="settings-item">
+              <label for="setDebugEnabled">Разрешить подключение агента</label>
+              <label class="switch">
+                <input type="checkbox" id="setDebugEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item">
+              <label for="setDebugPort">Порт</label>
+              <input type="number" id="setDebugPort" min="1024" max="65535" step="1">
+            </div>
+            <div class="settings-hint" id="debugHint">
+              Локальный HTTP-сервер слушает 127.0.0.1. Агент запрашивает доступ —
+              в приложении появляется окно подтверждения с именем и сроком.
+              На Android пробросьте порт: adb forward tcp:2831 tcp:2831.
+            </div>
+          </div>
+
+          <div id="mcpDetails">
+            <div class="settings-section">
+              <div class="settings-section-title">Активные доступы</div>
+              <div id="debugGrantsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugGrantsEmpty">Нет выданных доступов.</div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">Долговременные сессии</div>
+              <div id="debugSessionsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugSessionsEmpty">Нет активных сессий.</div>
+            </div>
+
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel" onclick="copyMcpInstruction()">
+                Скопировать инструкцию для агента
+              </button>
+            </div>
+            <div class="settings-hint" id="mcpInstructionHint"></div>
           </div>
         </div>
 
@@ -2813,24 +2813,24 @@
       if (!root) return;
       root.classList.remove('full');
       root.classList.add('open');
-      reportSettingsState();
       document.body.classList.add('settings-open');
+      reportSettingsState();
+      refreshCubeAnchor();
       // Настройки — статичный кадр: гасим rAF-цикл куба (батарея на 120 Гц).
       if (window.ObxodCube && window.ObxodCube.setStaticMode) {
         window.ObxodCube.setStaticMode(true);
       }
-      refreshCubeAnchor();
     }
     function closeSettings() {
       const root = document.getElementById('settingsRoot');
       if (!root) return;
       root.classList.remove('open', 'full');
-      reportSettingsState();
       document.body.classList.remove('settings-open');
+      reportSettingsState();
+      refreshCubeAnchor();
       if (window.ObxodCube && window.ObxodCube.setStaticMode) {
         window.ObxodCube.setStaticMode(false);
       }
-      refreshCubeAnchor();
     }
     function openFullSettings() {
       const root = document.getElementById('settingsRoot');
@@ -2843,6 +2843,7 @@
       const root = document.getElementById('settingsRoot');
       if (root) root.classList.remove('full');
     }
+
     // Системная «назад» (Android): сначала закрываем полные настройки,
     // затем быстрые. Если закрывать нечего — просим Python завершить
     // активность (Java уже вернула «обработано», поэтому сама не закроется).
@@ -3012,7 +3013,6 @@
       }, { passive: true });
     })();
 
-
     // Куб смещается вместе с панелью — пересчитываем точку привязки взгляда.
     function refreshCubeAnchor() {
       if (window.ObxodCube && window.ObxodCube.refreshAnchor) {
@@ -3042,9 +3042,9 @@
     // Пары «быстрый / полный» контрол для одной и той же настройки.
     const SETTING_CONTROLS = {
       xray_loglevel:                  [['qLoglevel', 'value'], ['setLoglevel', 'value']],
+      xray_log_rotate_minutes:        [['setLogRotate', 'int']],
       xray_log_enabled:               [['setXrayLogEnabled', 'checked']],
       runtime_config_dump_enabled:    [['setRuntimeDumpEnabled', 'checked']],
-      xray_log_rotate_minutes:        [['setLogRotate', 'int']],
       network_watch_enabled:          [['setNetWatch', 'checked']],
       network_watch_interval:         [['setNetInterval', 'int']],
       network_auto_reconnect:         [['setAutoReconnect', 'checked']],
@@ -3071,9 +3071,9 @@
       proxy_listen:                   [['setProxyListen', 'value']],
       proxy_auth_enabled:             [['setProxyAuth', 'checked']],
       proxy_username:                 [['setProxyUsername', 'value']],
+      proxy_password:                 [['setProxyPassword', 'value']],
       debug_enabled:                  [['setDebugEnabled', 'checked']],
       debug_port:                     [['setDebugPort', 'int']],
-      proxy_password:                 [['setProxyPassword', 'value']],
     };
 
     function applySettingValue(key, value) {
@@ -3119,9 +3119,9 @@
             }
             if (key === 'routing_enabled') {
               updateRoutingEnabledState();
+            }
             if (key === 'debug_enabled') {
               updateMcpDetailsVisibility(!!value);
-            }
             }
             if (key.startsWith('ping_')) {
               renderList();
@@ -3214,6 +3214,7 @@
     function regenerateProxyPassword() {
       sendToPython({ action: "regenerate_proxy_password" });
     }
+
     function renderDebugGrants(grants) {
       const list = document.getElementById('debugGrantsList');
       const empty = document.getElementById('debugGrantsEmpty');
@@ -3336,12 +3337,12 @@
       }
     }
 
-
     window.showProxyWarning = function(message) {
       const el = document.getElementById('proxyWarningText');
       if (el) el.textContent = message || 'Прокси настроен небезопасно.';
       document.getElementById('proxyWarningModal').style.display = 'flex';
     };
+
     window.showNotice = function(message) {
       const el = document.getElementById('noticeText');
       if (el) el.textContent = message || '';
@@ -3352,10 +3353,10 @@
       document.getElementById('noticeModal').style.display = 'none';
     }
 
-
     function closeProxyWarning() {
       document.getElementById('proxyWarningModal').style.display = 'none';
     }
+
     // Тряска телефона закрывает верхнее информационное/предупреждающее окно.
     window.obxodDismissWarning = function() {
       const notice = document.getElementById('noticeModal');
@@ -3385,7 +3386,6 @@
       }
       return false;
     };
-
 
     function cancelProxyWarning() {
       closeProxyWarning();
@@ -3425,9 +3425,9 @@
     window.setSettings = function(cfg) {
       if (!cfg || typeof cfg !== 'object') return;
       applySettingValue('xray_loglevel',                   cfg.xray_loglevel || 'warning');
+      applySettingValue('xray_log_rotate_minutes',         cfg.xray_log_rotate_minutes ?? 10);
       applySettingValue('xray_log_enabled',                cfg.xray_log_enabled === true);
       applySettingValue('runtime_config_dump_enabled',     cfg.runtime_config_dump_enabled === true);
-      applySettingValue('xray_log_rotate_minutes',         cfg.xray_log_rotate_minutes ?? 10);
       applySettingValue('network_watch_enabled',           cfg.network_watch_enabled !== false);
       applySettingValue('network_watch_interval',          cfg.network_watch_interval ?? 2);
       applySettingValue('network_auto_reconnect',          cfg.network_auto_reconnect !== false);
@@ -3456,13 +3456,13 @@
       applySettingValue('subscription_auto_update_enabled', cfg.subscription_auto_update_enabled !== false);
       applySettingValue('ping_on_startup',                 cfg.ping_on_startup === true);
       applySettingValue('ping_after_subscription_update',  cfg.ping_after_subscription_update === true);
+      applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
       applySettingValue('debug_enabled',                   cfg.debug_enabled !== false);
       applySettingValue('debug_port',                      cfg.debug_port ?? 2831);
       updateMcpDetailsVisibility(cfg.debug_enabled !== false);
       renderDebugGrants(cfg.debug_grants || []);
       renderDebugSessions(cfg.debug_sessions || []);
       window.__obxodDebugLanIp = cfg.debug_lan_ip || '127.0.0.1';
-      applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
       updateProxyHint();
       updateAutostartVisibility();
       updateRoutingEnabledState();
@@ -3824,6 +3824,7 @@
 
       document.addEventListener('click', closeOpen);
       document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOpen(); });
+    })();
 
     // ── Отладочный API для MCP-агента ───────────────────────────────
     // Агент управляет интерфейсом через debug-сервер (Python) → evaluate_js.
@@ -3938,7 +3939,6 @@
         text: text,
         setInput: setInput,
       };
-    })();
     })();
   </script>
 </body>

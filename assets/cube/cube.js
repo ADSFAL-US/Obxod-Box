@@ -30,8 +30,8 @@
     stopping: "Отключение...",
     running: "Подключено",
     error: "Ошибка",
-    paused: "Пауза — нажмите, чтобы продолжить",
     network_down: "Нет сети — ждём подключения...",
+    paused: "Пауза — нажмите, чтобы продолжить",
   };
 
   /** @type {Record<string, AnimationDef>} */
@@ -65,6 +65,7 @@
   const target = { x: 0, y: 0 };
   const current = { x: 0, y: 0 };
   let rafId = null;
+  let idleRunning = false;
   // Взгляд в нейтрали — rAF-цикл спит, чтобы не крутить 120 Гц впустую.
   let idleSleeping = false;
   // Настройки открыты — кадр статичный, цикл тоже спит.
@@ -81,7 +82,6 @@
       return false;
     }
   })();
-  let idleRunning = false;
 
   function $(sel, root) {
     return (root || document).querySelector(sel);
@@ -150,13 +150,13 @@
 
     // idle tracking
     document.body.addEventListener("mousemove", onPointerMove);
+    document.body.addEventListener("mouseleave", resetPointer);
     if (TOUCH_MODE) {
       document.addEventListener("touchstart", onTouchLook, { passive: true });
       document.addEventListener("touchmove", onTouchLook, { passive: true });
       document.addEventListener("touchend", onTouchLook, { passive: true });
       document.addEventListener("touchcancel", onTouchLook, { passive: true });
     }
-    document.body.addEventListener("mouseleave", resetPointer);
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) stopIdle();
       else startIdle();
@@ -169,11 +169,11 @@
   }
 
   function onPointerMove(event) {
+    if (!ctx) return;
     // На тач-устройствах mousemove — синтетика от последнего касания.
     // Взглядом управляет onTouchLook. Исключение — сценарный взгляд
     // онбординга: он помечает свои события флагом __obxodSynthetic.
     if (TOUCH_MODE && !event.__obxodSynthetic) return;
-    if (!ctx) return;
     // Точка привязки взгляда — центр куба, а не окна:
     // куб может быть смещён (например, при открытых настройках).
     // Берём .face-area (без idle-смещения), чтобы не было обратной связи.
@@ -183,6 +183,7 @@
     const halfW = Math.max(1, (document.documentElement.clientWidth || global.innerWidth) / 2);
     const halfH = Math.max(1, (document.documentElement.clientHeight || global.innerHeight) / 2);
     target.x = clamp((event.clientX - cx) / halfW, -1, 1);
+    target.y = clamp((event.clientY - cy) / halfH, -1, 1);
     wakeIdle();
   }
 
@@ -264,7 +265,6 @@
     target.x = clamp((best.clientX - cx) / zone.halfW, -1, 1);
     target.y = clamp((best.clientY - cy) / zone.halfH, -1, 1);
     wakeIdle();
-    target.y = clamp((event.clientY - cy) / halfH, -1, 1);
   }
 
   function clamp(v, min, max) {
@@ -274,19 +274,20 @@
   /** Сброс взгляда в нейтраль (после смещения куба). */
   function resetLook() {
     target.x = 0;
-    wakeIdle();
     target.y = 0;
+    wakeIdle();
   }
 
   function resetPointer() {
     target.x = 0;
-    wakeIdle();
     target.y = 0;
+    wakeIdle();
   }
 
   function tickIdle() {
     if (!idleRunning || !ctx) return;
     current.x += (target.x - current.x) * 0.12;
+    current.y += (target.y - current.y) * 0.12;
     const settled =
       Math.abs(target.x - current.x) < IDLE_EPS &&
       Math.abs(target.y - current.y) < IDLE_EPS;
@@ -296,22 +297,20 @@
       current.x = target.x;
       current.y = target.y;
     }
-    current.y += (target.y - current.y) * 0.12;
     ctx.container.style.setProperty("--cube-x", current.x * 4 + "px");
     ctx.container.style.setProperty("--cube-y", current.y * 4 + "px");
     ctx.eyes.forEach(function (eye) {
       eye.style.setProperty("--eye-x", current.x * 11 + "px");
       eye.style.setProperty("--eye-y", current.y * 11 + "px");
+    });
     if (settled) {
       idleSleeping = true;
       rafId = null;
       return;
     }
-    });
-    idleSleeping = false;
-    if (staticMode) return;
-    if (rafId === null) rafId = global.requestAnimationFrame(tickIdle);
+    rafId = global.requestAnimationFrame(tickIdle);
   }
+
   /** Разбудить rAF-цикл, если он уснул в нейтрали. */
   function wakeIdle() {
     if (!idleRunning || staticMode || !idleSleeping) return;
@@ -319,21 +318,23 @@
     if (rafId === null) rafId = global.requestAnimationFrame(tickIdle);
   }
 
-
   function startIdle() {
     if (idleRunning) return;
     idleRunning = true;
-    rafId = global.requestAnimationFrame(tickIdle);
+    idleSleeping = false;
+    if (staticMode) return;
+    if (rafId === null) rafId = global.requestAnimationFrame(tickIdle);
   }
 
   function stopIdle() {
-    idleSleeping = false;
     idleRunning = false;
+    idleSleeping = false;
     if (rafId !== null) {
       global.cancelAnimationFrame(rafId);
       rafId = null;
     }
   }
+
   /**
    * Статичный режим (открытые настройки): кадр не меняется,
    * поэтому rAF-цикл полностью останавливаем.
@@ -345,7 +346,6 @@
     if (staticMode) stopIdle();
     else startIdle();
   }
-
 
   function clearAccentClasses() {
     if (!ctx) return;
@@ -412,9 +412,9 @@
    */
   const defaultStatusAccent = {
     starting: "connecting",
+    network_down: "waiting_net",
     // Пауза — та же «спящая» анимация, что и при потере сети.
     paused: "waiting_net",
-    network_down: "waiting_net",
     error: "error",
     // running / stopped — без loop
   };
@@ -430,8 +430,8 @@
       "status-starting",
       "status-running",
       "status-error",
-      "status-paused",
       "status-network_down",
+      "status-paused",
     ];
     statusClasses.forEach(function (c) {
       ctx.face.classList.remove(c);
@@ -635,8 +635,8 @@
     play: play,
     stopAccent: stopAccent,
     registerAnimation: registerAnimation,
-    setStaticMode: setStaticMode,
     setWindowVisible: setWindowVisible,
+    setStaticMode: setStaticMode,
     setBusy: setBusy,
     isBusy: isBusy,
     requestToggle: requestToggle,

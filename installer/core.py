@@ -548,16 +548,16 @@ class ObxodBoxInstaller:
             return
 
         # Use cmd.exe /c to run the batch file properly
-        icon_path = work_dir / "assets" / "icon.ico"
         comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+        icon_path = work_dir / "assets" / "icon.ico"
 
         ps_script = f"""
 $WshShell = New-Object -ComObject WScript.Shell
 $targetPath = "{comspec}"
 $arguments = '/c ""{start_bat}""'
 $workDir = "{work_dir}"
-$iconPath = "{icon_path}"
 $name = "{name}"
+$iconPath = "{icon_path}"
 """
 
         if desktop:
@@ -567,8 +567,8 @@ $shortcut = $WshShell.CreateShortcut("$desktop\\$name.lnk")
 $shortcut.TargetPath = $targetPath
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $workDir
-if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Description = "Obxod-BOX VPN Client"
+if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Save()
 """
 
@@ -581,8 +581,8 @@ $shortcut = $WshShell.CreateShortcut("$appFolder\\$name.lnk")
 $shortcut.TargetPath = $targetPath
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $workDir
-if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Description = "Obxod-BOX VPN Client"
+if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
 $shortcut.Save()
 """
 

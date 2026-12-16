@@ -19,11 +19,11 @@ from toga.colors import rgb
 from toga.handlers import WeakrefCallable
 from toga.style import Pack
 
-import android_vpn
+import app_paths
 import android_back
 import android_shake
+import android_vpn
 import debug_server
-import app_paths
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
 from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
@@ -102,16 +102,16 @@ _CUBE_ASSETS: tuple[tuple[str, str], ...] = (
     ("style", "cube/animations/accents.css"),
     ("style", "cube/animations/connecting.css"),
     ("style", "cube/animations/network_down.css"),
+    ("style", "onboarding.css"),
     ("style", "star_prompt.css"),
     ("style", "access_prompt.css"),
-    ("style", "onboarding.css"),
     ("script", "cube/cube.js"),
     ("script", "cube/animations/registry.js"),
     ("script", "cube/animations/connecting.js"),
     ("script", "cube/animations/network_down.js"),
+    ("script", "onboarding.js"),
     ("script", "star_prompt.js"),
     ("script", "access_prompt.js"),
-    ("script", "onboarding.js"),
     ("script", "flags.js"),
 )
 
@@ -237,16 +237,16 @@ class MainWindow:
         self._diagnostics_lock = asyncio.Lock()
         self._ping_generation = 0
         self._diagnostics_generation = 0
+        self._last_diagnostics: dict = {}
         self._vpn_notify_task: asyncio.Task | None = None
-        android_back.set_handler(self._handle_back)
-        self._shake_detector: android_shake.ShakeDetector | None = None
         self._settings_open = False
         self._debug_server: debug_server.DebugServer | None = None
         self._debug_pending: dict[str, dict] = {}
         self._debug_grants: list[dict] = []
         self._debug_sessions: list[dict] = []
         self._debug_session_pending: dict[str, dict] = {}
-        self._last_diagnostics: dict = {}
+        android_back.set_handler(self._handle_back)
+        self._shake_detector: android_shake.ShakeDetector | None = None
         self._diagnostics_pids: dict[int, str] = {}
 
         self._is_resizing: bool = False
@@ -284,9 +284,9 @@ class MainWindow:
 
         self._setting_validators = {
             "xray_loglevel": lambda v: v in ("debug", "info", "warning", "error", "none"),
+            "xray_log_rotate_minutes": lambda v: isinstance(v, int) and 1 <= v <= 1440,
             "xray_log_enabled": lambda v: isinstance(v, bool),
             "runtime_config_dump_enabled": lambda v: isinstance(v, bool),
-            "xray_log_rotate_minutes": lambda v: isinstance(v, int) and 1 <= v <= 1440,
             "network_watch_enabled": lambda v: isinstance(v, bool),
             "network_watch_interval": lambda v: isinstance(v, (int, float)) and 1 <= v <= 60,
             "network_auto_reconnect": lambda v: isinstance(v, bool),
@@ -326,9 +326,9 @@ class MainWindow:
             "subscription_auto_update_enabled": lambda v: isinstance(v, bool),
             "ping_on_startup": lambda v: isinstance(v, bool),
             "ping_after_subscription_update": lambda v: isinstance(v, bool),
+            "routing_enabled": lambda v: isinstance(v, bool),
             "debug_enabled": lambda v: isinstance(v, bool),
             "debug_port": lambda v: isinstance(v, int) and 1024 <= v <= 65535,
-            "routing_enabled": lambda v: isinstance(v, bool),
         }
 
         window_size = (800, 600)
@@ -361,12 +361,12 @@ class MainWindow:
             logger.debug("__init__: %s", exc)
 
         self._install_size_guard()
+        self.window.on_close = self._toga_on_close
         try:
             self.window.on_show = self._on_window_show
             self.window.on_hide = self._on_window_hide
         except Exception as exc:
             logger.debug("window lifecycle handlers: %s", exc)
-        self.window.on_close = self._toga_on_close
 
         self.webview = toga.WebView(
             style=Pack(flex=1),
@@ -410,6 +410,7 @@ class MainWindow:
                 )
             except RuntimeError:
                 self._hidden_bootstrap_task = None
+
     def _lock_mobile_orientation(self) -> None:
         """Android: запрещаем автоповорот на телефонах.
 
@@ -435,7 +436,6 @@ class MainWindow:
         except Exception as e:
             logger.debug("mobile orientation lock: %s", e)
 
-
     def _configure_mobile_webview(self) -> None:
         """Android: отключаем жесты зума и растягиваем WebView на весь экран.
 
@@ -443,8 +443,8 @@ class MainWindow:
         растёт под размер контента — из-за этого появляется прокрутка страницы.
         """
         if not is_mobile():
-        self._lock_mobile_orientation()
             return
+        self._lock_mobile_orientation()
         try:
             impl = self.webview._impl
             settings = getattr(impl, "settings", None)
@@ -467,10 +467,10 @@ class MainWindow:
                 native.setLayoutParams(lp)
             native.setOverScrollMode(2)  # OVER_SCROLL_NEVER
             native.setVerticalScrollBarEnabled(False)
+            native.setHorizontalScrollBarEnabled(False)
             # Тёмный фон WebView: иначе при недогруженной странице
             # просвечивает белое полотно.
             native.setBackgroundColor(0xFF2D2D2D)
-            native.setHorizontalScrollBarEnabled(False)
         except Exception as e:
             logger.debug("mobile webview layout: %s", e)
         # Контейнер окна растягивает RelativeLayout под размер контента
@@ -511,8 +511,12 @@ class MainWindow:
             return
         self._background_tasks_started = True
         asyncio.create_task(self._bootstrap())
+        asyncio.create_task(self._xray_status_poller())
+        self._start_debug_server()
+        asyncio.create_task(self._secure_window_loop())
         if is_mobile():
             self._start_shake_detector()
+
     def _on_window_show(self, *args, **kwargs) -> None:
         if is_mobile():
             self._start_shake_detector()
@@ -520,6 +524,7 @@ class MainWindow:
     def _on_window_hide(self, *args, **kwargs) -> None:
         if is_mobile():
             self._stop_shake_detector()
+
     def _start_shake_detector(self) -> None:
         if not is_mobile() or self._shake_detector is not None:
             return
@@ -543,8 +548,7 @@ class MainWindow:
         self._schedule_js(
             "window.obxodDismissWarning && window.obxodDismissWarning();"
         )
-        self._start_debug_server()
-        asyncio.create_task(self._secure_window_loop())
+
     async def _secure_window_loop(self) -> None:
         """FLAG_SECURE, пока открыты настройки MCP или окно подтверждения.
 
@@ -569,6 +573,7 @@ class MainWindow:
                 await asyncio.sleep(0.25)
         except asyncio.CancelledError:
             return
+
     # ------------------------------------------------------------------
     # Debug-сервер для MCP-агента
     # ------------------------------------------------------------------
@@ -1305,7 +1310,6 @@ class MainWindow:
     def _save_debug_sessions(self) -> None:
         self.config.set("debug_sessions", list(self._debug_sessions))
         self.config.save()
-        asyncio.create_task(self._xray_status_poller())
 
     # ------------------------------------------------------------------
     # Трей
@@ -1317,8 +1321,8 @@ class MainWindow:
             logger.info("System tray not supported on %s", get_platform().value)
             return
 
-        # Трей: компактная иконка, а не полноразмерный логотип.
         assets = app_paths.assets_dir()
+        # Трей: компактная иконка, а не полноразмерный логотип.
         icon_path = assets / "icon.ico"
         if not icon_path.exists():
             icon_path = assets / "icon.png"
@@ -1454,10 +1458,9 @@ class MainWindow:
 
     def prepare_for_exit(self) -> None:
         """Вызвать перед реальным выходом (dispose tray, stop xray)."""
-        self._stop_shake_detector()
+        self._user_requested_exit = True
         self._stop_shake_detector()
         self._stop_debug_server()
-        self._user_requested_exit = True
         self._dispose_tray()
         server = getattr(self.app, "_instance_server", None)
         if server is not None:
@@ -2127,6 +2130,7 @@ class MainWindow:
                 self.on_ready()
         else:
             asyncio.create_task(self._repush_state())
+
     async def _mobile_show_main_ui(self) -> None:
         """Android: сразу основной UI, без загрузочного экрана.
 
@@ -2159,7 +2163,6 @@ class MainWindow:
             except Exception as e:
                 logger.debug("get_core_version: %s", e)
         await self._push_settings()
-
 
     async def _swap_to_main_ui(self) -> None:
         """Android: загрузочный экран → основной UI в том же окне."""
@@ -2276,9 +2279,9 @@ class MainWindow:
                 self._handle_onboarding_import(msg.get("url"))
             )
         elif action == "onboarding_finish":
+            self._handle_onboarding_finish(msg.get("option"))
         elif action == "star_prompt_dismiss":
             self._handle_star_prompt_dismiss()
-            self._handle_onboarding_finish(msg.get("option"))
         elif action == "set_core_version":
             asyncio.create_task(self._handle_set_core_version(msg.get("version")))
         elif action == "reset_core_version":
@@ -2288,12 +2291,7 @@ class MainWindow:
         elif action == "update_geofiles":
             asyncio.create_task(self._handle_update_geofiles())
         elif action == "restart_app":
-        elif action == "copy_text":
-            self._handle_copy_text(msg)
-        elif action == "back_exit":
-            self._finish_activity()
-        elif action == "haptic":
-            android_vpn.vibrate(int(msg.get("ms") or 12))
+            asyncio.create_task(self._handle_restart_app())
         elif action == "settings_state":
             self._settings_open = bool(msg.get("open"))
         elif action == "debug_access_decision":
@@ -2308,7 +2306,12 @@ class MainWindow:
         elif action == "debug_revoke_session":
             self._debug_revoke_session(str(msg.get("username") or ""))
             asyncio.create_task(self._push_settings())
-            asyncio.create_task(self._handle_restart_app())
+        elif action == "copy_text":
+            self._handle_copy_text(msg)
+        elif action == "back_exit":
+            self._finish_activity()
+        elif action == "haptic":
+            android_vpn.vibrate(int(msg.get("ms") or 12))
         elif action == "get_runtime_config":
             asyncio.create_task(self._handle_get_runtime_config())
         elif action == "get_xray_log":
@@ -2317,6 +2320,7 @@ class MainWindow:
             asyncio.create_task(self._handle_get_xray_log_tail(msg))
         else:
             logger.debug("unknown web action: %r", action)
+
     def _handle_copy_text(self, msg: dict) -> None:
         """Копирование из WebView: на Android — через ClipboardManager."""
         text = str(msg.get("text") or "")
@@ -2324,7 +2328,6 @@ class MainWindow:
             return
         ok = android_vpn.copy_to_clipboard(text)
         logger.info("copy_text: %s", "ok" if ok else "failed")
-
 
     def _on_web_message(self, sender, event) -> None:
         try:
@@ -2615,6 +2618,7 @@ class MainWindow:
         if self._is_hidden_to_tray:
             return
         await self._push_js_raw(js)
+
     def onBackPressed(self) -> bool:
         """Системная «назад» на Android: закрываем настройки, не приложение."""
         if not is_mobile():
@@ -2651,7 +2655,6 @@ class MainWindow:
             jclass("org.beeware.android.MainActivity").singletonThis.finish()
         except Exception as e:
             logger.debug("finish_activity: %s", e)
-
 
     def _schedule_js(self, js: str) -> None:
         loop = self._main_loop
@@ -2765,14 +2768,6 @@ class MainWindow:
             + ");"
         )
         await self._push_js_safe(js)
-    async def _show_notice(self, message: str) -> None:
-        js = (
-            "window.showNotice && window.showNotice("
-            + json.dumps(message, ensure_ascii=False)
-            + ");"
-        )
-        await self._push_js_safe(js)
-
 
     async def _run_diagnostics(self, reason: str = "manual") -> None:
         if self._diagnostics_lock.locked():
@@ -3065,6 +3060,7 @@ class MainWindow:
         if key == "xray_loglevel":
             self.xray_manager.set_loglevel(value)
         elif key == "xray_log_rotate_minutes":
+            self.xray_manager.set_log_rotate_minutes(int(value))
         elif key == "xray_log_enabled":
             if not value:
                 self.xray_manager._remove_log_files()
@@ -3084,7 +3080,6 @@ class MainWindow:
                     "Включён дамп активного конфига: файл last-runtime-config.json "
                     "будет лежать в логах. Не оставляйте его включённым без необходимости."
                 )
-            self.xray_manager.set_log_rotate_minutes(int(value))
         elif key == "routing_set":
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
@@ -3117,6 +3112,7 @@ class MainWindow:
                 if self._network_ok and not running:
                     await self._push_xray_status(
                         "stopped", "Нажмите на куб для подключения"
+                    )
         elif key == "debug_enabled":
             if value:
                 self._start_debug_server()
@@ -3126,14 +3122,13 @@ class MainWindow:
             self._stop_debug_server()
             if self.config.get("debug_enabled", True):
                 self._start_debug_server()
-                    )
 
     async def _push_settings(self) -> None:
         payload = {
             "xray_loglevel":                   self.config.get("xray_loglevel", "warning"),
+            "xray_log_rotate_minutes":         self.config.get("xray_log_rotate_minutes", 10),
             "xray_log_enabled":                bool(self.config.get("xray_log_enabled", False)),
             "runtime_config_dump_enabled":     bool(self.config.get("runtime_config_dump_enabled", False)),
-            "xray_log_rotate_minutes":         self.config.get("xray_log_rotate_minutes", 10),
             "network_watch_enabled":           bool(self.config.get("network_watch_enabled", True)),
             "network_watch_interval":          self.config.get("network_watch_interval", 2),
             "network_auto_reconnect":          bool(self.config.get("network_auto_reconnect", True)),
@@ -3170,12 +3165,12 @@ class MainWindow:
             ),
             "autostart_supported":             supports_autostart(),
             "core_switch_supported":           supports_core_switch(),
+            "tun_supported":                   supports_tun(),
             "debug_enabled":                   bool(self.config.get("debug_enabled", True)),
             "debug_port":                      int(self.config.get("debug_port", debug_server.DEFAULT_PORT)),
             "debug_grants":                    self._debug_list_grants(),
             "debug_sessions":                  self._debug_list_sessions(),
             "debug_lan_ip":                    local_ipv4(),
-            "tun_supported":                   supports_tun(),
         }
         if sys.platform == "win32":
             js = "window.setSettings(" + json.dumps(payload, ensure_ascii=True) + ");"
@@ -3570,6 +3565,7 @@ class MainWindow:
             " ".join(problems)
             + " Изменить это можно в настройках → Прокси. Подключиться всё равно?"
         )
+
     def _diagnostics_insecure_warning(self) -> str | None:
         """Предупреждение, если включены логи ядра или дамп конфига."""
         problems: list[str] = []
@@ -3589,10 +3585,17 @@ class MainWindow:
             "настройках → Ядро. Подключиться всё равно?"
         )
 
-
     async def _show_proxy_warning(self, message: str) -> None:
         js = (
             "window.showProxyWarning && window.showProxyWarning("
+            + json.dumps(message, ensure_ascii=False)
+            + ");"
+        )
+        await self._push_js_safe(js)
+
+    async def _show_notice(self, message: str) -> None:
+        js = (
+            "window.showNotice && window.showNotice("
             + json.dumps(message, ensure_ascii=False)
             + ");"
         )
@@ -3636,6 +3639,7 @@ class MainWindow:
                 if running:
                     logger.info("Toggle: останавливаю Xray")
                     self._want_xray_running = False
+                    await asyncio.to_thread(self.xray_manager.stop)
                     if is_mobile():
                         # Полное отключение: гасим сервис и уведомление.
                         # Пауза — отдельная кнопка в уведомлении, она сервис
@@ -3644,7 +3648,6 @@ class MainWindow:
                         self._stop_vpn_notifications()
                     else:
                         self._stop_vpn_notifications()
-                    await asyncio.to_thread(self.xray_manager.stop)
                     return
 
                 record = self._get_active_record()
@@ -3675,14 +3678,15 @@ class MainWindow:
                     if config_warning:
                         logger.info("Toggle: показано предупреждение о конфиге")
                         await self._show_proxy_warning(config_warning)
+                        return
                     diag_warning = self._diagnostics_insecure_warning()
                     if diag_warning:
                         logger.info("Toggle: показано предупреждение о диагностике")
                         await self._show_proxy_warning(diag_warning)
                         return
-                        return
 
                 logger.info("Toggle: запускаю Xray с конфигом id=%s", record["id"])
+                self._want_xray_running = True
                 if is_mobile() and self.config.mode in ("tun", "both"):
                     if not await self._prepare_vpn():
                         self._want_xray_running = False
@@ -3690,21 +3694,21 @@ class MainWindow:
                             "error", "Нет разрешения на VPN — подключение отменено"
                         )
                         return
-                self._want_xray_running = True
-                self._start_vpn_notifications()
                 await asyncio.to_thread(self.xray_manager.start, record["raw"])
+                self._start_vpn_notifications()
                 # Порт прокси мог измениться (занят другим клиентом) —
                 # обновляем подсказку в настройках.
-                await self._maybe_show_star_prompt()
                 await self._push_settings()
+                await self._maybe_show_star_prompt()
 
             except Exception as e:
+                logger.error("Toggle error: %s", e, exc_info=True)
                 if is_mobile():
                     # Сервис не убиваем: уведомление должно остаться, чтобы
                     # юзер мог повторить попытку одним тапом.
                     android_vpn.release_tun()
                     android_vpn.set_state_text("")
-                logger.error("Toggle error: %s", e, exc_info=True)
+                await self._push_xray_status("error", str(e))
             finally:
                 # Кнопки блокируются оптимистичным кликом — снимаем всегда,
                 # иначе UI остаётся в «Подключение...» навсегда.
@@ -3862,7 +3866,6 @@ class MainWindow:
             return False
         logger.info("VPN: TUN готов (fd=%d)", fd)
         return True
-                await self._push_xray_status("error", str(e))
 
     def _get_active_record(self) -> dict | None:
         idx = self.config.get("active_config_id")
@@ -3919,6 +3922,7 @@ class MainWindow:
         )
 
         if event == NetworkEvent.DOWN:
+            self._network_ok = False
             if is_mobile():
                 # TUN не трогаем: интерфейс должен жить, иначе приложение
                 # останется без сети даже после её возврата. Ядро тоже не
@@ -3927,7 +3931,6 @@ class MainWindow:
                 android_vpn.set_state_text("Нет сети — ждём подключения...")
                 await self._push_xray_status("network_down", "Нет сети — ждём подключения...")
                 return
-            self._network_ok = False
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
                 logger.info("Сеть пропала — останавливаю Xray")
@@ -3969,6 +3972,7 @@ class MainWindow:
         if record is None or record["kind"] != "xray":
             logger.warning("Network up, но нет валидного конфига для перезапуска")
             return
+
         if is_mobile():
             # На Android перезапускаем только ядро: TUN-интерфейс остаётся
             # живым, поэтому приложения не теряют сеть на время реконнекта.
@@ -3989,7 +3993,6 @@ class MainWindow:
                 android_vpn.set_state_text("")
                 await self._push_xray_status("error", str(e))
             return
-
 
         try:
             async with self._restart_lock:
@@ -4169,6 +4172,7 @@ class MainWindow:
 
             self._loaded_configs = records
             await self._push_state(providers, active, records, selected_index)
+
             # Клиент мог быть выгружен из памяти, а VPN-сервис с ядром —
             # остаться. Подхватываем его, чтобы UI показал реальный статус.
             if is_mobile():
@@ -4185,7 +4189,6 @@ class MainWindow:
                     logger.info("TUN без ядра после перезапуска — снимаю интерфейс")
                     android_vpn.release_tun()
                     android_vpn.set_state_text("")
-
 
             self.xray_manager.set_loglevel(self.config.get("xray_loglevel", "warning"))
             self.xray_manager.set_log_rotate_minutes(
@@ -4452,6 +4455,7 @@ class MainWindow:
         logger.info("Онбординг завершён: вариант=%r", option)
         self.config.set("onboarding_completed", True)
         self.config.save()
+
     # ------------------------------------------------------------------
     # Просьба поставить звезду на GitHub
     # ------------------------------------------------------------------
@@ -4470,7 +4474,6 @@ class MainWindow:
         logger.info("Star prompt: отклонён пользователем")
         self.config.set("star_prompt_dismissed", True)
         self.config.save()
-
 
     # ------------------------------------------------------------------
     # Обновление подписки

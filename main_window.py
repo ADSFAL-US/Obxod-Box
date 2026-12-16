@@ -3018,12 +3018,19 @@ class MainWindow:
         url = url.strip()
         # Открываем только отчёты в нашем репозитории — не даём мосту
         # превратиться в универсальный «открой любую ссылку».
-        if not url.startswith("https://github.com/ADSFAL-US/Obxod-Box/"):
+        if not url.startswith("https://github.com/ADSFAL-US/Obxod-Box"):
             logger.warning("open_url: отклонён URL %r", url)
             return
         if is_mobile():
             try:
-                self.app.open_in_browser(url)
+                from java import jclass  # type: ignore
+
+                context = jclass("org.beeware.android.MainActivity").singletonThis
+                intent = jclass("android.content.Intent")(
+                    jclass("android.content.Intent").ACTION_VIEW
+                )
+                intent.setData(jclass("android.net.Uri").parse(url))
+                context.startActivity(intent)
             except Exception as e:
                 logger.warning("open_url failed: %s", e)
             return

@@ -1,0 +1,12 @@
+{
+  "name": "Госуслуги напрямую",
+  "description": "Только geosite:category-gov-ru идёт напрямую, весь остальной трафик — через туннель.",
+  "rules": [
+    {
+      "type": "field",
+      "domain": ["geosite:category-gov-ru"],
+      "outbound": "direct",
+      "note": "Госсайты РФ — напрямую, без туннеля"
+    }
+  ]
+}

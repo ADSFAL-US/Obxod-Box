@@ -35,6 +35,7 @@ cfg/providers/
 
 # ── Пресеты маршрутизации ───────────────────────────────────────────
 cfg/routing/*.json
+!cfg/routing/RU-gov-direct.json
 !cfg/routing/RU-auto-routing.json
 
 # ── Временные прототипы UI (не входят в сборку) ─────────────────

@@ -1416,12 +1416,16 @@ class MainWindow:
         )
 
     def _seed_builtin_routing(self) -> None:
-        """Копирует встроенный пресет в config_dir при первом запуске (Android)."""
-        seed = app_paths.APP_DIR / "cfg" / "routing" / "RU-auto-routing.json"
-        target = app_paths.routing_dir() / "RU-auto-routing.json"
-        if seed.exists() and not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(seed, target)
+        """Копирует встроенные пресеты в config_dir при первом запуске (Android)."""
+        seed_dir = app_paths.APP_DIR / "cfg" / "routing"
+        if not seed_dir.is_dir():
+            return
+        target_dir = app_paths.routing_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for seed in sorted(seed_dir.glob("*.json")):
+            target = target_dir / seed.name
+            if not target.exists():
+                shutil.copy2(seed, target)
 
     def _install_web_message_handler(self) -> None:
         if self._web_message_handler_installed:

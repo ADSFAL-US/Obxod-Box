@@ -20,6 +20,7 @@ sources = [
     "net_utils.py", "platform_info.py", "platform_tray.py",
     "runtime_utils.py", "single_instance.py", "ui_watchdog.py",
     "version.py", "xray_errors.py", "xray_manager.py", "xray_supervisor.py",
+    "cfg/routing/RU-gov-direct.json",
     "assets", "cfg/routing/RU-auto-routing.json",
 ]
 # Десктопные сборки берут зависимости из requirements.txt, а не из Briefcase.

@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.VpnService;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -72,6 +74,11 @@ public class ObxodVpnService extends VpnService {
     /** pid ядра Xray, чтобы клиент мог «усыновить» его после перезапуска. */
     private int corePid = 0;
     private boolean foregroundStarted = false;
+    /** Сторож TUN: снимает интерфейс, если ядро умерло или не стартовало. */
+    private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
+    private int tunWithoutCoreTicks = 0;
+    private static final int WATCHDOG_INTERVAL_MS = 2000;
+    private static final int TUN_WITHOUT_CORE_LIMIT = 10;
 
     /** fd активного TUN или -1, если интерфейс ещё не создан. */
     public static int getTunFd() {
@@ -89,6 +96,28 @@ public class ObxodVpnService extends VpnService {
     /** Сервис жив (даже если TUN уже снят). */
     public static boolean isAlive() {
         return instance != null;
+    }
+
+    /**
+     * Полное отключение из Python (тот же процесс).
+     *
+     * stopService() не уничтожает сервис, пока его держит система как
+     * VpnService, поэтому закрываем TUN и зовём stopSelf() напрямую.
+     */
+    public static void shutdown() {
+        ObxodVpnService service = instance;
+        if (service == null) {
+            return;
+        }
+        service.stopRequestedAt = System.currentTimeMillis();
+        service.paused = false;
+        service.pauseRequestedAt = 0;
+        service.resumeRequestedAt = 0;
+        service.stateText = "";
+        service.closeTun();
+        service.foregroundStarted = false;
+        service.stopForeground(STOP_FOREGROUND_REMOVE);
+        service.stopSelf();
     }
 
     public static boolean isPaused() {
@@ -183,7 +212,18 @@ public class ObxodVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (intent == null) {
+            // Система перезапустила сервис (START_STICKY) без команды:
+            // fd TUN потерян, ядра нет. Поднимать интерфейс без читателя
+            // нельзя — он заморозит все соединения устройства.
+            Log.i(TAG, "рестарт сервиса без intent — снимаю TUN");
+            closeTun();
+            foregroundStarted = false;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction() != null ? intent.getAction() : ACTION_START;
 
         if (ACTION_STOP.equals(action)) {
             // Кнопка «Отключить» в уведомлении: это полное отключение, а не
@@ -268,6 +308,11 @@ public class ObxodVpnService extends VpnService {
                 stopSelf();
                 return START_NOT_STICKY;
             }
+            if (tunFd == null) {
+                Log.e(TAG, "establish() вернул null — VPN не разрешён или занят");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         }
         // Новый старт всегда снимает паузу: флаг мог остаться от прошлой сессии.
         paused = false;
@@ -279,7 +324,48 @@ public class ObxodVpnService extends VpnService {
         // Уведомление показываем после TUN: startForeground на некоторых
         // устройствах задерживается на секунды, а fd нужен ядру сразу.
         startForegroundNotification();
+        tunWithoutCoreTicks = 0;
+        scheduleWatchdog();
         return START_STICKY;
+    }
+
+    private void scheduleWatchdog() {
+        watchdogHandler.removeCallbacksAndMessages(null);
+        watchdogHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                checkTunHealth();
+            }
+        }, WATCHDOG_INTERVAL_MS);
+    }
+
+    private void checkTunHealth() {
+        if (tunFd == null) {
+            return;
+        }
+        if (corePid <= 0) {
+            tunWithoutCoreTicks++;
+            if (tunWithoutCoreTicks >= TUN_WITHOUT_CORE_LIMIT) {
+                Log.w(TAG, "TUN без ядра дольше лимита — снимаю интерфейс");
+                closeTun();
+                if (foregroundStarted) {
+                    startForegroundNotification();
+                }
+                return;
+            }
+        } else {
+            tunWithoutCoreTicks = 0;
+            if (!new java.io.File("/proc/" + corePid).exists()) {
+                Log.w(TAG, "ядро pid=" + corePid + " умерло — снимаю TUN");
+                corePid = 0;
+                closeTun();
+                if (foregroundStarted) {
+                    startForegroundNotification();
+                }
+                return;
+            }
+        }
+        scheduleWatchdog();
     }
 
     private ParcelFileDescriptor establish() {
@@ -416,6 +502,8 @@ public class ObxodVpnService extends VpnService {
     }
 
     private void closeTun() {
+        watchdogHandler.removeCallbacksAndMessages(null);
+        tunWithoutCoreTicks = 0;
         ParcelFileDescriptor fd = tunFd;
         tunFd = null;
         if (fd != null) {
@@ -438,6 +526,11 @@ public class ObxodVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
+        // Сервис умер (stopService, отзыв, выгрузка) — Python должен узнать
+        // об этом, даже если ACTION_STOP не дошёл.
+        if (stopRequestedAt == 0) {
+            stopRequestedAt = System.currentTimeMillis();
+        }
         closeTun();
         instance = null;
         super.onDestroy();

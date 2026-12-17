@@ -90,6 +90,14 @@ class Supervisor:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True, "already running"
+            if self._proc is not None:
+                # Старый процесс уже завершился — забираем код возврата,
+                # чтобы не копить зомби.
+                try:
+                    self._proc.wait(timeout=0.5)
+                except Exception as exc:
+                    logger.debug("_spawn_xray reap: %s", exc)
+                self._proc = None
 
             env = os.environ.copy()
             env["XRAY_LOCATION_ASSET"] = str(self.geo_dir.resolve())
@@ -136,20 +144,23 @@ class Supervisor:
             proc = self._proc
             if proc is None:
                 return True, "not running"
+            self._proc = None
+        # terminate/wait — вне лока: ping/status не должны висеть до 4.5 с.
+        try:
+            proc.terminate()
             try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    logger.warning("xray not exiting — kill()")
-                    proc.kill()
-                    proc.wait(timeout=1.5)
-            except Exception as e:
-                return False, str(e)
-            finally:
-                self._proc = None
-            logger.info("xray stopped")
-            return True, "stopped"
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                logger.warning("xray not exiting — kill()")
+                proc.kill()
+                proc.wait(timeout=1.5)
+        except Exception as e:
+            with self._lock:
+                if self._proc is None:
+                    self._proc = proc
+            return False, str(e)
+        logger.info("xray stopped")
+        return True, "stopped"
 
     def _xray_status(self) -> dict:
         with self._lock:

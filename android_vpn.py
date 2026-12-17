@@ -141,15 +141,20 @@ def stop_service() -> None:
     try:
         from java import jclass  # type: ignore
 
-        context = _context()
-        intent = jclass("android.content.Intent")(context, jclass(SERVICE_CLASS))
-        intent.setAction(ACTION_STOP)
-        context.startService(intent)
-        # startService может не дойти, если сервис уже в фоне — дублируем
-        # прямым stopService, чтобы TUN гарантированно закрылся.
-        context.stopService(intent)
+        # Сервис держит система как VpnService, поэтому stopService() его не
+        # уничтожает. Закрываем TUN и зовём stopSelf() напрямую в том же
+        # процессе — это гарантированно снимает интерфейс.
+        jclass(SERVICE_CLASS).shutdown()
     except Exception as e:
         logger.debug("stop_service: %s", e)
+        try:
+            from java import jclass  # type: ignore
+
+            context = _context()
+            intent = jclass("android.content.Intent")(context, jclass(SERVICE_CLASS))
+            context.stopService(intent)
+        except Exception as e2:
+            logger.debug("stop_service fallback: %s", e2)
 
 
 async def is_paused() -> bool:
@@ -307,9 +312,12 @@ def active_network() -> tuple[str | None, bool]:
         caps = cm.getNetworkCapabilities(network)
         if caps is None:
             return None, False
-        # NET_CAPABILITY_INTERNET == 1
-        if not caps.hasCapability(1):
+        # NetworkCapabilities.NET_CAPABILITY_INTERNET == 12.
+        # Внимание: 1 — это NET_CAPABILITY_SUPL (есть только у cellular),
+        # из-за него Wi-Fi ошибочно считался «нет сети».
+        if not caps.hasCapability(12):
             return None, False
+        # NetworkCapabilities.TRANSPORT_*: CELLULAR=0, WIFI=1, ETHERNET=3.
         if caps.hasTransport(1):
             name = "wifi"
         elif caps.hasTransport(0):
@@ -383,10 +391,11 @@ def _send_action(action: str, extras: dict | None = None) -> None:
                 intent.putExtra(key, str(value))
         try:
             context.startService(intent)
-        except Exception:
-            # Android 12+: startService из фона запрещён, если сервис не
-            # запущен. startForegroundService разрешён всегда.
-            context.startForegroundService(intent)
+        except Exception as e:
+            # startForegroundService здесь опасен: без последующего
+            # startForeground() система уронит приложение. Сервис в фоне
+            # всё равно не должен получать служебные команды.
+            logger.debug("send_action %s: startService failed: %s", action, e)
     except Exception as e:
         logger.debug("send_action %s: %s", action, e)
 

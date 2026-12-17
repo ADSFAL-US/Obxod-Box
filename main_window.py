@@ -232,6 +232,9 @@ class MainWindow:
         self._loaded_configs: list[dict] = []
         self._import_lock = asyncio.Lock()
         self._toggle_lock = asyncio.Lock()
+        # Единый лок для всех операций с VPN-сервисом и ядром на Android:
+        # тоггл, уведомления и сетевые события не должны гоняться.
+        self._vpn_lock = asyncio.Lock()
         self._ping_lock = asyncio.Lock()
         self._restart_lock = asyncio.Lock()
         self._diagnostics_lock = asyncio.Lock()
@@ -1468,16 +1471,29 @@ class MainWindow:
                 server.stop()
             except Exception as e:
                 logger.debug("instance server stop: %s", e)
-        # stop() ходит в сокет supervisor'а до 4с — не держим UI.
-        # Супервизор сам убьёт xray, если не успеем.
-        try:
-            threading.Thread(
-                target=self.xray_manager.stop,
-                name="xray-stop-on-exit",
-                daemon=True,
-            ).start()
-        except Exception as e:
-            logger.debug("xray stop on exit: %s", e)
+        if is_mobile():
+            # На Android supervisor'а нет: если не остановить ядро и сервис
+            # синхронно, процесс умрёт раньше, чем daemon-поток дойдёт до
+            # stop(), и TUN останется без читателя.
+            try:
+                self.xray_manager.stop()
+            except Exception as e:
+                logger.debug("xray stop on exit (mobile): %s", e)
+            try:
+                android_vpn.stop_service()
+            except Exception as e:
+                logger.debug("vpn service stop on exit: %s", e)
+        else:
+            # stop() ходит в сокет supervisor'а до 4с — не держим UI.
+            # Супервизор сам убьёт xray, если не успеем.
+            try:
+                threading.Thread(
+                    target=self.xray_manager.stop,
+                    name="xray-stop-on-exit",
+                    daemon=True,
+                ).start()
+            except Exception as e:
+                logger.debug("xray stop on exit: %s", e)
         try:
             native = self.window._impl.native
             try:
@@ -3370,6 +3386,17 @@ class MainWindow:
 
         logger.info("Перезапуск клиента по запросу из UI")
         self.prepare_for_exit()
+        if is_mobile():
+            # os._exit(0) не даёт atexit/daemon-потокам доработать: на
+            # Android перезапуск процесса оставил бы TUN и ядро сиротами.
+            try:
+                await asyncio.to_thread(self.xray_manager.stop)
+            except Exception as e:
+                logger.debug("restart_app: stop core: %s", e)
+            try:
+                android_vpn.stop_service()
+            except Exception as e:
+                logger.debug("restart_app: stop service: %s", e)
         await asyncio.to_thread(app_restart.restart_app, True)
 
     # ------------------------------------------------------------------
@@ -3630,7 +3657,7 @@ class MainWindow:
     async def _handle_toggle_connection(self, force_insecure: bool = False) -> None:
         if self._toggle_lock.locked():
             return
-        async with self._toggle_lock:
+        async with self._toggle_lock, self._vpn_lock:
             try:
                 if self._core_error:
                     await self._push_xray_status("error", self._core_error)
@@ -3737,96 +3764,110 @@ class MainWindow:
                 if stop_at and stop_at != handled_stop_at:
                     # «Отключить» из уведомления: полное отключение — гасим
                     # ядро, TUN и сервис (сервис уже остановлен Java-стороной).
-                    handled_stop_at = stop_at
-                    handled_pause_at = 0
-                    handled_resume_at = 0
-                    self._want_xray_running = False
-                    if running:
-                        logger.info("VPN: отключение из уведомления")
-                        await asyncio.to_thread(self.xray_manager.stop)
-                        running = False
-                    android_vpn.release_tun()
-                    android_vpn.set_state_text("")
-                    await self._push_xray_status("stopped", "Отключено")
+                    async with self._vpn_lock:
+                        handled_stop_at = stop_at
+                        handled_pause_at = 0
+                        handled_resume_at = 0
+                        self._want_xray_running = False
+                        if running:
+                            logger.info("VPN: отключение из уведомления")
+                            await asyncio.to_thread(self.xray_manager.stop)
+                            running = False
+                        android_vpn.release_tun()
+                        android_vpn.set_state_text("")
+                        await self._push_xray_status("stopped", "Отключено")
                     prev_up = prev_down = 0
                     speed_up = speed_down = 0.0
                     return
 
                 if pause_at and pause_at != handled_pause_at:
-                    handled_pause_at = pause_at
-                    handled_resume_at = 0
-                    if running:
-                        logger.info("VPN: пауза — останавливаю ядро и снимаю TUN")
-                        await asyncio.to_thread(self.xray_manager.stop)
-                        running = False
-                    # TUN без читателя копит пакеты и вешает соединения.
-                    android_vpn.release_tun()
-                    self.xray_manager.set_status_paused()
-                    await self._push_xray_status("paused", "Пауза")
+                    async with self._vpn_lock:
+                        handled_pause_at = pause_at
+                        handled_resume_at = 0
+                        if running:
+                            logger.info("VPN: пауза — останавливаю ядро и снимаю TUN")
+                            await asyncio.to_thread(self.xray_manager.stop)
+                            running = False
+                        # TUN без читателя копит пакеты и вешает соединения.
+                        android_vpn.release_tun()
+                        self.xray_manager.set_status_paused()
+                        await self._push_xray_status("paused", "Пауза")
                     speed_up = speed_down = 0.0
                 elif resume_at and resume_at != handled_resume_at:
-                    handled_resume_at = resume_at
-                    handled_pause_at = 0
-                    if not running and self._want_xray_running:
-                        record = self._get_active_record()
-                        if record is not None:
-                            logger.info("VPN: продолжаю — поднимаю TUN и ядро")
-                            android_vpn.set_state_text("Подключение...")
-                            if await self._prepare_vpn():
-                                await asyncio.to_thread(
-                                    self.xray_manager.start, record["raw"]
-                                )
-                                running = True
-                            android_vpn.set_state_text("")
-                            prev_up = prev_down = 0
-                            prev_t = time.monotonic()
+                    async with self._vpn_lock:
+                        handled_resume_at = resume_at
+                        handled_pause_at = 0
+                        if not running and self._want_xray_running:
+                            record = self._get_active_record()
+                            if record is not None:
+                                logger.info("VPN: продолжаю — поднимаю TUN и ядро")
+                                android_vpn.set_state_text("Подключение...")
+                                if await self._prepare_vpn():
+                                    await asyncio.to_thread(
+                                        self.xray_manager.start, record["raw"]
+                                    )
+                                    running = True
+                                android_vpn.set_state_text("")
+                                prev_up = prev_down = 0
+                                prev_t = time.monotonic()
 
                 if not running and not self._want_xray_running:
                     # Сервис жив и TUN только что создан кнопкой в
                     # уведомлении — значит юзер хочет подключиться.
                     if android_vpn.is_established():
-                        record = self._get_active_record()
-                        if record is not None:
-                            logger.info("VPN: подключение из уведомления")
-                            self._want_xray_running = True
-                            android_vpn.set_state_text("Подключение...")
-                            try:
-                                await asyncio.to_thread(
-                                    self.xray_manager.start, record["raw"]
-                                )
-                                running = True
-                            except Exception as e:
-                                logger.error("VPN: старт из уведомления: %s", e)
-                                android_vpn.release_tun()
-                                await self._push_xray_status("error", str(e))
-                            android_vpn.set_state_text("")
-                            prev_up = prev_down = 0
-                            prev_t = time.monotonic()
+                        async with self._vpn_lock:
+                            record = self._get_active_record()
+                            if record is not None:
+                                logger.info("VPN: подключение из уведомления")
+                                self._want_xray_running = True
+                                android_vpn.set_state_text("Подключение...")
+                                try:
+                                    await asyncio.to_thread(
+                                        self.xray_manager.start, record["raw"]
+                                    )
+                                    running = True
+                                except Exception as e:
+                                    logger.error("VPN: старт из уведомления: %s", e)
+                                    android_vpn.release_tun()
+                                    await self._push_xray_status("error", str(e))
+                                android_vpn.set_state_text("")
+                                prev_up = prev_down = 0
+                                prev_t = time.monotonic()
                     if not running and not self._want_xray_running:
                         if not android_vpn.is_alive():
+                            # Сервис умер, а ядро могло остаться — снимаем
+                            # TUN и сообщаем об ошибке, а не выходим молча.
+                            logger.warning("VPN: сервис умер — снимаю TUN")
+                            android_vpn.release_tun()
+                            await self._push_xray_status(
+                                "error", "VPN-сервис остановлен системой"
+                            )
                             return
                         await asyncio.sleep(1.0)
                         continue
 
                 record = self._get_active_record()
                 name = (record or {}).get("meta", {}).get("name") or "Obxod-BOX"
-                up, down = await asyncio.to_thread(self.xray_manager.query_traffic)
+                # statsquery — fork+exec бинарника; раз в 2 с достаточно,
+                # чтобы не подвешивать цикл уведомлений.
                 now = time.monotonic()
-                dt = now - prev_t
-                if dt > 0.2:
-                    # Счётчики ядра — накопительные за сессию. Скорость
-                    # считаем по дельте, иначе в уведомлении «объём» выдают
-                    # за «скорость».
-                    if up >= prev_up and down >= prev_down:
-                        speed_up = (up - prev_up) / dt
-                        speed_down = (down - prev_down) / dt
-                    else:
-                        speed_up = speed_down = 0.0
-                    prev_up, prev_down = up, down
-                    prev_t = now
-                android_vpn.update_notification(
-                    name, up, down, int(speed_up), int(speed_down)
-                )
+                if now - prev_t >= 2.0:
+                    up, down = await asyncio.to_thread(self.xray_manager.query_traffic)
+                    dt = now - prev_t
+                    if dt > 0.2:
+                        # Счётчики ядра — накопительные за сессию. Скорость
+                        # считаем по дельте, иначе в уведомлении «объём» выдают
+                        # за «скорость».
+                        if up >= prev_up and down >= prev_down:
+                            speed_up = (up - prev_up) / dt
+                            speed_down = (down - prev_down) / dt
+                        else:
+                            speed_up = speed_down = 0.0
+                        prev_up, prev_down = up, down
+                        prev_t = now
+                    android_vpn.update_notification(
+                        name, up, down, int(speed_up), int(speed_down)
+                    )
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -3851,7 +3892,10 @@ class MainWindow:
             task.cancel()
 
     async def _prepare_vpn(self) -> bool:
-        """Готовит VpnService: разрешение системы + запуск сервиса с TUN."""
+        """Готовит VpnService: разрешение системы + запуск сервиса с TUN.
+
+        Вызывается только под self._vpn_lock (тоггл, уведомления, сеть).
+        """
         if not is_mobile():
             return True
         if not await android_vpn.ensure_prepared(self.app):
@@ -3977,7 +4021,7 @@ class MainWindow:
             # На Android перезапускаем только ядро: TUN-интерфейс остаётся
             # живым, поэтому приложения не теряют сеть на время реконнекта.
             try:
-                async with self._restart_lock:
+                async with self._restart_lock, self._vpn_lock:
                     logger.info("Сеть изменилась — переоткрываю соединение ядра")
                     android_vpn.set_state_text("Переподключение...")
                     await self._push_xray_status("starting", "Переподключение...")

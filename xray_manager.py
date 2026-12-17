@@ -1687,6 +1687,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 self._current_had_tun = False
                 self._runtime_config = {}
                 self._last_exit_code = rc
+                # Ядро умерло — TUN без читателя заморозит соединения.
+                android_vpn.release_tun()
                 self._set_status(
                     STATUS_ERROR,
                     f"Соединение не установлено: {describe_exit_code(rc).status_message}",
@@ -1944,6 +1946,25 @@ class XrayManager:  # pylint: disable=too-many-public-methods
 
     def _android_stop_proc(self) -> None:
         proc = getattr(self, "_android_proc", None)
+        if proc is None:
+            android_vpn.set_core_pid(0)
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        logger.warning("android stop: ядро не умерло после kill()")
+        except Exception as e:
+            # Ссылку не теряем: процесс ещё может быть жив, и его нужно
+            # добить или «усыновить» при следующем запуске.
+            logger.debug("android stop: %s", e)
+            return
         self._android_proc = None
         android_vpn.set_core_pid(0)
         stderr_file = getattr(self, "_android_stderr", None)
@@ -1953,17 +1974,6 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                 stderr_file.close()
             except Exception:
                 pass
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        except Exception as e:
-            logger.debug("android stop: %s", e)
 
     def query_traffic(self) -> tuple[int, int]:
         """(uplink, downlink) в байтах по TUN-инбаунду.
@@ -2164,6 +2174,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                     self._runtime_config = {}
                     reason = describe_exit_code(rc)
                     logger.warning("Xray (Android) умер при старте (exit=%s)", rc)
+                    android_vpn.release_tun()
                     self._set_status(
                         STATUS_ERROR,
                         f"Соединение не установлено: {reason.status_message}",

@@ -40,10 +40,8 @@
 
 | Файл | Смысл и роль |
 |------|--------------|
-| `scripts/debug_mcp.py` | MCP-сервер для отладки Obxod-BOX через локальный debug HTTP API. Инструменты для агентов: состояние, статистика, логи, UI, маршрутизация, дизайны уведомлений, iface. |
-| `scripts/generate_icons.py` | Генерация иконок приложения из `assets/logo500x500.png`: Windows ICO, Linux PNG, Android mipmap, splash-экраны. Инструмент подготовки ресурсов. |
-| `scripts/patch_android_build.py` | Патчинг Android-сборки при подготовке дистрибутива. |
-| `scripts/set_version.py` | Установка версии приложения при сборке релиза. |
+| `scripts/patch_android_build.py` | Патчинг Android-сборки при подготовке дистрибутива. Используется в CI job `android`. |
+| `scripts/set_version.py` | Установка версии приложения при сборке релиза. Используется в CI job `version`. |
 
 ## Директории
 

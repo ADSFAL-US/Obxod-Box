@@ -53,11 +53,6 @@
 - Эндпоинты: `/health`, `/status`, `/stats`, `/logs`, `/ui/state`, `/ui/eval`, `/ui/call`, `/action`, `/settings`, `/files/*`, `/routing/*`, `/runtime-config`, `/geo/categories`, `/connect`, `/disconnect`, `/restart_core`, `/update_geofiles`, `/probe`, `/ui/refresh`, `/notification/*`, `/iface/*`, `/access/*`, `/log`.
 - Аутентификация в стиле adb: запрос доступа → подтверждение пользователем → токен.
 
-## scripts/debug_mcp.py
-
-MCP-сервер для отладки Obxod-BOX.
-
-- Инструменты: `obxod_health`, `obxod_request_access`, `obxod_status`, `obxod_stats`, `obxod_logs`, `obxod_ui_state`, `obxod_ui_eval`, `obxod_ui_call`, `obxod_action`, `obxod_set_setting`, `obxod_settings`, `obxod_files_list`, `obxod_file_read`, `obxod_file_write`, `obxod_file_delete`, `obxod_routing_list`, `obxod_routing_activate`, `obxod_routing_validate`, `obxod_routing_decide`, `obxod_runtime_config`, `obxod_geo_categories`, `obxod_connect`, `obxod_disconnect`, `obxod_restart_core`, `obxod_update_geofiles`, `obxod_probe`, `obxod_refresh_ui`, `obxod_notification_list`, `obxod_notification_get`, `obxod_notification_save`, `obxod_notification_delete`, `obxod_notification_select`, `obxod_notification_export`, `obxod_notification_import`, `obxod_notification_preview`, `obxod_notification_stats`, `obxod_iface_import`, `obxod_iface_export`, `obxod_grants`, `obxod_revoke`, `obxod_log`.
 
 ## main_window.py
 

@@ -226,7 +226,15 @@ def patch_manifest(app_dir: Path) -> None:
 
 
 def _find_app_dir(gradle_root: Path) -> Path:
-    """Ищет директорию приложения с build.gradle внутри gradle-корня."""
+    """Ищет директорию приложения с build.gradle внутри gradle-корня.
+
+    Briefcase кладёт build.gradle и в корень gradle-проекта, и в поддиректорию
+    app/. Нам нужна именно app/ — там src/main/res, src/main/java,
+    AndroidManifest.xml.
+    """
+    app_subdir = gradle_root / "app"
+    if app_subdir.is_dir() and (app_subdir / "build.gradle").exists():
+        return app_subdir
     direct = gradle_root / "build.gradle"
     if direct.exists():
         return gradle_root

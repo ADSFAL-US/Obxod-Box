@@ -1165,14 +1165,17 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         # На Unix-платформах (Linux/Android) API доступен только через
         # unix-сокет в приватном каталоге — TCP-порт слушать нельзя, иначе
         # любое локальное приложение может подключиться к gRPC.
+        stats_ids = self._enabled_stats_ids()
         if os.name == "posix":
             self._api_socket = str(self.logs_dir / "xray-api.sock")
             self._api_port = 0
-            runtime = ensure_stats_api(runtime, socket_path=self._api_socket)
+            runtime = ensure_stats_api(
+                runtime, socket_path=self._api_socket, stats=stats_ids
+            )
         else:
             self._api_socket = None
             self._api_port = pick_proxy_port(self.proxy_port + 1)
-            runtime = ensure_stats_api(runtime, self._api_port)
+            runtime = ensure_stats_api(runtime, self._api_port, stats=stats_ids)
 
         routing_set = self.app.config.get("routing_set")
         if routing_set and self.app.config.get("routing_enabled", True):
@@ -1216,6 +1219,17 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._current_mode = mode
         self._current_had_tun = _has_tun(runtime)
         return runtime
+
+    def _enabled_stats_ids(self) -> list[str]:
+        """Категории мониторинга, включённые в активном дизайне уведомления."""
+        try:
+            import notification_design
+
+            design = notification_design.active_design(self.app.config)
+            return notification_design.xray_stats.enabled_ids(design.get("stats"))
+        except Exception as e:
+            logger.debug("_enabled_stats_ids: %s", e)
+            return ["state", "speed", "volume"]
 
     def _remap_busy_proxy_ports(self, runtime: dict) -> dict:
         """Переносит локальные прокси-инбаунды на свободный порт.
@@ -1975,6 +1989,33 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             except Exception:
                 pass
 
+    def _api_server(self) -> str:
+        if self._api_socket:
+            return f"unix://{self._api_socket}"
+        return f"127.0.0.1:{self._api_port}"
+
+    def _run_statsquery(self, pattern: str) -> list[dict]:
+        try:
+            result = subprocess.run(
+                [
+                    str(self.xray_exe), "api", "statsquery",
+                    f"--server={self._api_server()}",
+                    "-pattern", pattern,
+                ],
+                capture_output=True, text=True, timeout=4, check=False,
+                cwd=str(self.geo_dir),
+                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
+            )
+        except Exception as e:
+            logger.debug("statsquery %s: %s", pattern, e)
+            return []
+        try:
+            data = json.loads(result.stdout or "{}")
+        except ValueError:
+            logger.debug("statsquery: не JSON: %r", (result.stdout or "")[:200])
+            return []
+        return list(data.get("stat") or [])
+
     def query_traffic(self) -> tuple[int, int]:
         """(uplink, downlink) в байтах по TUN-инбаунду.
 
@@ -1983,31 +2024,8 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         """
         if not self._current_had_tun:
             return 0, 0
-        if self._api_socket:
-            server = f"unix://{self._api_socket}"
-        else:
-            server = f"127.0.0.1:{self._api_port}"
-        try:
-            result = subprocess.run(
-                [
-                    str(self.xray_exe), "api", "statsquery",
-                    f"--server={server}",
-                    "-pattern", "inbound>>>obxod-tun-in>>>traffic",
-                ],
-                capture_output=True, text=True, timeout=4, check=False,
-                cwd=str(self.geo_dir),
-                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
-            )
-        except Exception as e:
-            logger.debug("query_traffic: %s", e)
-            return 0, 0
         up = down = 0
-        try:
-            data = json.loads(result.stdout or "{}")
-        except ValueError:
-            logger.debug("query_traffic: не JSON: %r", (result.stdout or "")[:200])
-            return 0, 0
-        for item in data.get("stat") or []:
+        for item in self._run_statsquery("inbound>>>obxod-tun-in>>>traffic"):
             name = str(item.get("name") or "")
             value = item.get("value")
             if not isinstance(value, int):
@@ -2017,6 +2035,104 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             elif name.endswith(">>>downlink"):
                 down = value
         return up, down
+
+    def query_stats(self, enabled: list[str] | None = None) -> dict[str, Any]:
+        """Счётчики Xray по включённым категориям мониторинга.
+
+        Возвращает словарь id категории → значение (байты/количество/строка).
+        Запрашиваются только те счётчики, что включены пользователем.
+        """
+        ids = set(enabled or self._enabled_stats_ids())
+        out: dict[str, Any] = {}
+        if not ids:
+            return out
+
+        def _sum(pattern: str, suffix: str) -> int:
+            total = 0
+            for item in self._run_statsquery(pattern):
+                name = str(item.get("name") or "")
+                value = item.get("value")
+                if isinstance(value, int) and name.endswith(suffix):
+                    total += value
+            return total
+
+        if ids & {"state", "speed", "volume", "inbound_up", "inbound_down"}:
+            up, down = self.query_traffic()
+            out["inbound_up"] = up
+            out["inbound_down"] = down
+        if ids & {"proxy_up", "proxy_down"}:
+            out["proxy_up"] = _sum("inbound>>>obxod-proxy-in>>>traffic", ">>>uplink")
+            out["proxy_down"] = _sum("inbound>>>obxod-proxy-in>>>traffic", ">>>downlink")
+        if ids & {"outbound_up", "outbound_down"}:
+            out["outbound_up"] = _sum("outbound>>>", ">>>uplink")
+            out["outbound_down"] = _sum("outbound>>>", ">>>downlink")
+        if ids & {"user_up", "user_down"}:
+            out["user_up"] = _sum("user>>>", ">>>uplink")
+            out["user_down"] = _sum("user>>>", ">>>downlink")
+        if "online_users" in ids:
+            out["online_users"] = self._query_online_users()
+        if "system" in ids:
+            out["system"] = self._query_system_stats()
+        return out
+
+    def _query_online_users(self) -> int:
+        try:
+            result = subprocess.run(
+                [
+                    str(self.xray_exe), "api", "statsgetallonlineusers",
+                    f"--server={self._api_server()}",
+                ],
+                capture_output=True, text=True, timeout=4, check=False,
+                cwd=str(self.geo_dir),
+                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
+            )
+            data = json.loads(result.stdout or "{}")
+        except Exception as e:
+            logger.debug("online_users: %s", e)
+            return 0
+        users = data.get("users") or data.get("onlineUsers") or data.get("user") or []
+        if isinstance(users, list):
+            return len(users)
+        return int(users or 0)
+
+    def _query_system_stats(self) -> str:
+        """Системная статистика Xray (Go runtime): потоки, память, GC, аптайм."""
+        try:
+            result = subprocess.run(
+                [
+                    str(self.xray_exe), "api", "statssys",
+                    f"--server={self._api_server()}",
+                ],
+                capture_output=True, text=True, timeout=4, check=False,
+                cwd=str(self.geo_dir),
+                env={**os.environ, "XRAY_LOCATION_ASSET": str(self.geo_dir.resolve())},
+            )
+            data = json.loads(result.stdout or "{}")
+        except Exception as e:
+            logger.debug("system_stats: %s", e)
+            return ""
+        if not isinstance(data, dict) or not data:
+            return ""
+        try:
+            import notification_design
+
+            fmt_bytes = notification_design.format_bytes
+        except Exception:
+            fmt_bytes = lambda v: f"{int(v or 0)} B"  # noqa: E731
+        parts: list[str] = []
+        goroutines = data.get("NumGoroutine")
+        if isinstance(goroutines, (int, float)):
+            parts.append(f"Потоки {int(goroutines)}")
+        mem = data.get("Sys")
+        if isinstance(mem, (int, float)):
+            parts.append(f"Память {fmt_bytes(mem)}")
+        gc = data.get("NumGC")
+        if isinstance(gc, (int, float)):
+            parts.append(f"GC {int(gc)}")
+        uptime = data.get("Uptime")
+        if isinstance(uptime, (int, float)):
+            parts.append(f"Аптайм {int(uptime)} с")
+        return " · ".join(parts)
 
     def _cleanup_api_socket(self) -> None:
         """Удаляет залипший unix-сокет API перед стартом ядра.

@@ -1007,6 +1007,7 @@ def ensure_stats_api(
     *,
     listen: str = "127.0.0.1",
     socket_path: str | None = None,
+    stats: list[str] | None = None,
 ) -> dict:
     """Добавляет api-инбаунд и StatsService для подсчёта трафика.
 
@@ -1017,17 +1018,34 @@ def ensure_stats_api(
     позволяют читать инбаунды/аутбаунды и менять их на лету, поэтому
     приложению они не нужны. На Unix-платформах API слушает unix-сокет
     в приватном каталоге, а не TCP-порт.
+
+    ``stats`` — список включённых пользователем категорий мониторинга.
+    В policy.system попадают только нужные счётчики, чтобы не собирать
+    лишние данные (безопасность и производительность).
     """
     config["api"] = {
         "tag": "api",
         "services": ["StatsService"],
     }
     config.setdefault("stats", {})
-    # Без этого ядро не регистрирует счётчики инбаундов — statsquery пуст.
+    enabled = set(stats or ())
     policy = config.setdefault("policy", {})
     system = policy.setdefault("system", {})
-    system["statsInboundUplink"] = True
-    system["statsInboundDownlink"] = True
+    # Счётчики инбаундов нужны для трафика TUN/прокси и скорости.
+    inbound = bool(enabled & {
+        "state", "speed", "volume", "inbound_up", "inbound_down",
+        "proxy_up", "proxy_down",
+    })
+    system["statsInboundUplink"] = inbound
+    system["statsInboundDownlink"] = inbound
+    system["statsOutboundUplink"] = "outbound_up" in enabled
+    system["statsOutboundDownlink"] = "outbound_down" in enabled
+    system["statsUserUplink"] = "user_up" in enabled
+    system["statsUserDownlink"] = "user_down" in enabled
+    if "online_users" in enabled:
+        system["statsUserOnline"] = True
+    if "system" in enabled:
+        system["statsSystem"] = True
     inbounds = config.setdefault("inbounds", [])
     for ib in inbounds:
         if ib.get("tag") == "api":

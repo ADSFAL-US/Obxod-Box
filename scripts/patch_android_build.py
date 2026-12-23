@@ -9,6 +9,7 @@ Briefcase не переносит `android { packagingOptions { ... } }` из
 3. res/drawable/splash_screen_background.xml — тёмный splash.
 4. res/mipmap-* — иконки приложения (ic_launcher, adaptive, splash).
 5. jniLibs/<abi>/libxray_*.so — встроенные ядра Xray.
+6. signing config — постоянная подпись релизного APK из переменных окружения.
 
 Запуск: python scripts/patch_android_build.py <gradle-app-dir>
 """
@@ -32,6 +33,34 @@ android {
 }
 """
 
+RELEASE_SIGNING = """
+// OBXOD_ANDROID_RELEASE_SIGNING
+def releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+if (releaseKeystorePath) {
+    def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+    def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    if (!releaseStorePassword || !releaseKeyAlias || !releaseKeyPassword) {
+        throw new GradleException("Android release signing environment is incomplete")
+    }
+    android {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+"""
+
 
 def patch_build_gradle(app_dir: Path) -> None:
     path = app_dir / "build.gradle"
@@ -40,6 +69,15 @@ def patch_build_gradle(app_dir: Path) -> None:
         return
     path.write_text(text.rstrip() + "\n" + PACKAGING_OPTIONS, encoding="utf-8")
     print(f"patched {path}")
+
+
+def patch_release_signing(app_dir: Path) -> None:
+    path = app_dir / "build.gradle"
+    text = path.read_text(encoding="utf-8")
+    if "OBXOD_ANDROID_RELEASE_SIGNING" in text:
+        return
+    path.write_text(text.rstrip() + "\n" + RELEASE_SIGNING, encoding="utf-8")
+    print(f"configured release signing in {path}")
 
 
 def copy_resources(app_dir: Path) -> None:
@@ -254,6 +292,7 @@ def main(argv: list[str]) -> int:
         print(f"build.gradle не найден в {gradle_root}", file=sys.stderr)
         return 1
     patch_build_gradle(app_dir)
+    patch_release_signing(app_dir)
     copy_resources(app_dir)
     copy_jnilibs(app_dir)
     copy_java(app_dir)

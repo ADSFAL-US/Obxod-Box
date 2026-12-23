@@ -396,6 +396,8 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -422,17 +424,41 @@ jobs:
       - name: Write version
         run: python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
 
-      - name: Create and build APK
+      - name: Prepare Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Configure ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD repository secrets"
+            exit 1
+          fi
+          keyfile="$RUNNER_TEMP/obxod-box-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          keytool -list -keystore "$keyfile" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+
+      - name: Create and build APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/obxod-box-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Configure ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD repository secrets"
+            exit 1
+          fi
           briefcase create android
           python scripts/patch_android_build.py build/obxod-box/android/gradle
           briefcase build android
+          build/obxod-box/android/gradle/gradlew --no-daemon \
+            -p build/obxod-box/android/gradle assembleRelease
 
       - name: Collect APK
         run: |
           VERSION="${{ needs.version.outputs.new_version }}"
           mkdir -p dist
-          cp build/obxod-box/android/gradle/app/build/outputs/apk/debug/app-debug.apk \
+          cp build/obxod-box/android/gradle/app/build/outputs/apk/release/app-release.apk \
             "dist/obxod-box-${VERSION}-android.apk"
 
       - name: Upload artifacts
@@ -441,6 +467,10 @@ jobs:
           name: android
           path: dist/*
           retention-days: 7
+
+      - name: Remove Android signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/obxod-box-release.jks"
 
   # ────────────────────────────────────────────────────────────────────
   # Один релиз на все платформы

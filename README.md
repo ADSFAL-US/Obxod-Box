@@ -80,6 +80,13 @@ obxod-box/
 
 Артефакты доступны в разделе **Releases** репозитория.
 
+Android APK для релиза подписывается постоянным keystore. Для Android job
+нужно добавить в **Settings → Secrets and variables → Actions** секреты
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` и
+`ANDROID_KEY_PASSWORD`. Keystore нельзя коммитить в репозиторий; его резервную
+копию нужно хранить отдельно. При потере или смене ключа APK не сможет обновить
+уже установленное приложение.
+
 ## 🖥 Запуск из исходников
 
 ### Windows

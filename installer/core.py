@@ -515,10 +515,12 @@ class ObxodBoxInstaller:
         self._report_progress(60, "Files installed")
 
     def create_shortcuts(self):
-        """Create desktop and start menu shortcuts, repairing existing ones."""
-        if not self.config.create_shortcut:
-            return
+        """Create desktop and start menu shortcuts, repairing existing ones.
 
+        Repair of existing shortcuts always runs (even when shortcut creation
+        is disabled) so broken shortcuts from old versions get fixed on update.
+        New shortcuts are only created when create_shortcut is enabled.
+        """
         self._report_progress(70, "Creating shortcuts...")
 
         start_bat = self.install_path / "start.bat"
@@ -528,6 +530,10 @@ class ObxodBoxInstaller:
 
         # Repair any existing shortcuts (broken or from old versions without icons)
         self._repair_existing_shortcuts()
+
+        if not self.config.create_shortcut:
+            self._report_progress(80, "Shortcuts repaired (creation disabled)")
+            return
 
         # Create shortcuts using PowerShell
         self._create_windows_shortcut(

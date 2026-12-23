@@ -69,6 +69,8 @@ DEFAULTS: dict[str, Any] = {
     "ping_after_subscription_update": False,
     # ── маршрутизация: отдельный выключатель, чтобы не терять набор ──
     "routing_enabled": True,
+    # ── интерфейс: выбранный дизайн уведомления VPN ──
+    "notification_design": "default",
     # ── версия ядра ──
     "xray_version": RECOMMENDED_XRAY_VERSION,
     "xray_version_explicit": False,

@@ -113,6 +113,10 @@ def routing_dir() -> Path:
     return config_dir() / "routing"
 
 
+def notification_designs_dir() -> Path:
+    return config_dir() / "ui" / "notification"
+
+
 def fix_owner(path: Path) -> None:
     """Возвращает владельца файлов реальному пользователю после pkexec."""
     uid = os.environ.get("PKEXEC_UID")

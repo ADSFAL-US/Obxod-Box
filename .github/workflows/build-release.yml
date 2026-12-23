@@ -159,6 +159,9 @@ jobs:
           & ".\runtime\python.exe" -m pip install --no-warn-script-location -r requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "pip install into runtime failed with exit code $LASTEXITCODE" }
 
+      - name: Install tkinter into embeddable runtime
+        run: python -m pip install tkinter-embed --target runtime
+
       - name: Verify embeddable runtime
         run: |
           & ".\runtime\python.exe" -c "import tkinter, toga, psutil; from toga.handlers import WeakrefCallable; print('runtime imports OK')"

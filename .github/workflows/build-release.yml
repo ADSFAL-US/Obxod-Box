@@ -422,7 +422,7 @@ jobs:
         run: |
           VERSION="${{ needs.version.outputs.new_version }}"
           mkdir -p dist
-          cp android/gradle/app/build/outputs/apk/debug/app-debug.apk \
+          cp build/obxod-box/android/gradle/app/build/outputs/apk/debug/app-debug.apk \
             "dist/obxod-box-${VERSION}-android.apk"
 
       - name: Upload artifacts

@@ -25,7 +25,12 @@ WINDOWS_ASSET_SUFFIX = ".exe"
 
 def get_downloads_folder() -> Path:
     """Возвращает папку загрузок пользователя."""
-    return Path.home() / "Downloads"
+    import app_paths
+    from platform_info import is_mobile
+
+    if is_mobile():
+        return app_paths.data_dir() / "downloads"
+    return app_paths._real_home() / "Downloads"
 
 
 def get_platform_asset_name() -> Optional[str]:

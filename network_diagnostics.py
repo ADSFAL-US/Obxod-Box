@@ -889,6 +889,16 @@ def run_diagnostics(
     manager — XrayManager (нужны runtime_config/xray_status/log_file).
     config  — app.config (mode/ping_url/ping_timeout).
     """
+    from platform_info import is_mobile
+
+    if is_mobile():
+        return DiagnosticReport(
+            ok=True,
+            mode="mobile",
+            issues=[],
+            summary="Диагностика недоступна на этой платформе",
+        )
+
     issues: list[DiagnosticIssue] = []
 
     def cfg_get(key: str, default):

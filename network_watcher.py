@@ -106,6 +106,13 @@ def _iface_is_up(name: str) -> bool:
 
 
 def _probe_physical_default() -> "NetworkState | None":
+    from platform_info import is_mobile
+
+    if is_mobile():
+        import android_vpn
+
+        name, up = android_vpn.active_network()
+        return NetworkState(iface=name, is_up=up)
     candidates: list[str] = []
     if sys.platform.startswith("linux"):
         candidates = _linux_default_devs()
@@ -154,6 +161,15 @@ def _probe_psutil_physical() -> "NetworkState":
 
 def _probe_network() -> "NetworkState":
     """Активный физический интерфейс или down. Никогда не возвращает TUN."""
+    from platform_info import is_mobile
+
+    if is_mobile():
+        # На Android реальный транспорт спрашиваем у ConnectivityManager:
+        # иначе watcher не видит смену wifi↔cellular и не переподключает.
+        import android_vpn
+
+        name, up = android_vpn.active_network()
+        return NetworkState(iface=name, is_up=up)
     via = _probe_physical_default()
     if via is not None:
         return via

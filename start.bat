@@ -13,9 +13,22 @@ set "REQ=%~dp0requirements.txt"
 
 REM ── Разбор аргументов ────────────────────────────────────────────
 set "DEBUG=0"
-if /i "%~1"=="debug"   set "DEBUG=1"
-if /i "%~1"=="-d"      set "DEBUG=1"
-if /i "%~1"=="--debug" set "DEBUG=1"
+set "TRAY="
+set "EXTRA="
+:parse_args
+if "%~1"=="" goto :args_done
+if /i "%~1"=="debug"    (set "DEBUG=1" & shift & goto :parse_args)
+if /i "%~1"=="-d"       (set "DEBUG=1" & shift & goto :parse_args)
+if /i "%~1"=="--debug"  (set "DEBUG=1" & shift & goto :parse_args)
+if /i "%~1"=="--tray"   (set "TRAY=--tray" & shift & goto :parse_args)
+set "EXTRA=%EXTRA% %1"
+shift
+goto :parse_args
+:args_done
+
+REM В фоновом режиме (автозапуск) ошибки не должны оставлять чёрное окно
+REM на экране входа — pause подавляется.
+if defined TRAY (set "PAUSE_CMD=rem") else (set "PAUSE_CMD=pause")
 
 REM ════════════════════════════════════════════════════════════════
 REM  Окружение (скачать / восстановить, если сломано)
@@ -52,7 +65,7 @@ goto :run_silent
 echo.
 echo === DEBUG: запуск с консолью ===
 echo.
-"%PY%" "%~dp0main.py"
+"%PY%" "%~dp0main.py" %TRAY% %EXTRA%
 set "RC=!errorlevel!"
 echo.
 echo === Приложение завершилось. Код: !RC! ===
@@ -63,7 +76,7 @@ exit /b !RC!
 :run_silent
 if not exist "%~dp0logs" mkdir "%~dp0logs"
 REM Логи приложение пишет само (см. main.py). Консоли не создаём.
-start "" "%PYW%" "%~dp0main.py"
+start "" "%PYW%" "%~dp0main.py" %TRAY% %EXTRA%
 exit /b 0
 
 
@@ -81,7 +94,7 @@ echo === Обновляю зависимости под requirements.txt ===
 "%PY%" -m pip install --no-warn-script-location --disable-pip-version-check -r "%REQ%"
 if errorlevel 1 (
     echo ОШИБКА: не удалось обновить зависимости.
-    pause
+    %PAUSE_CMD%
     exit /b 1
 )
 exit /b 0
@@ -108,7 +121,7 @@ echo [1/4] Скачиваю Python %PY_VER%...
 curl -L -o "%RUNTIME%\python.zip" "%PY_ZIP_URL%"
 if errorlevel 1 (
     echo ОШИБКА: не удалось скачать Python.
-    pause
+    %PAUSE_CMD%
     exit /b 1
 )
 
@@ -120,7 +133,7 @@ if exist "%PY_TMP%" rmdir /s /q "%PY_TMP%" 2>nul
 powershell -NoProfile -Command "Expand-Archive -LiteralPath '%RUNTIME%\python.zip' -DestinationPath '%PY_TMP%' -Force"
 if errorlevel 1 (
     echo ОШИБКА: не удалось распаковать Python.
-    pause
+    %PAUSE_CMD%
     exit /b 1
 )
 del /q "%RUNTIME%\python.zip" 2>nul
@@ -149,7 +162,7 @@ if errorlevel 1 (
         "Expand-Archive -LiteralPath '%RUNTIME%\pip.zip' -DestinationPath '%RUNTIME%\Lib\site-packages' -Force"
     if errorlevel 1 (
         echo ОШИБКА: pip не установился.
-        pause
+        %PAUSE_CMD%
         exit /b 1
     )
     del /q "%RUNTIME%\pip.zip" 2>nul
@@ -160,13 +173,13 @@ if errorlevel 1 (
 echo [4/4] Ставлю зависимости...
 if not exist "%REQ%" (
     echo ОШИБКА: не найден %REQ%
-    pause
+    %PAUSE_CMD%
     exit /b 1
 )
 "%PY%" -m pip install --no-warn-script-location -r "%REQ%"
 if errorlevel 1 (
     echo ОШИБКА: не удалось установить зависимости.
-    pause
+    %PAUSE_CMD%
     exit /b 1
 )
 

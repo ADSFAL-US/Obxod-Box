@@ -9,6 +9,9 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+import app_paths
+from net_utils import RECOMMENDED_XRAY_VERSION
+
 logger = logging.getLogger(__name__)
 
 VALID_MODES: tuple[str, ...] = ("tun", "proxy", "both")
@@ -19,6 +22,10 @@ DEFAULTS: dict[str, Any] = {
     "active_config_id": None,
     "xray_loglevel": "warning",
     "xray_log_rotate_minutes": 10,
+    # Логи ядра и дамп runtime-конфига по умолчанию выключены: в них
+    # остаются детали соединений и копия конфига.
+    "xray_log_enabled": False,
+    "runtime_config_dump_enabled": False,
     # ── Автопереподключение при смене сети ──
     "network_watch_enabled": True,
     "network_watch_interval": 2,
@@ -53,14 +60,41 @@ DEFAULTS: dict[str, Any] = {
     "routing_set": None,
     # ── автообновления ──
     "auto_update_enabled": True,
+    # ── автозапуск и автоподключение ──
+    "autostart_enabled": False,
+    "autostart_background": True,
+    "autoconnect_enabled": False,
+    "subscription_auto_update_enabled": True,
+    "ping_on_startup": False,
+    "ping_after_subscription_update": False,
+    # ── маршрутизация: отдельный выключатель, чтобы не терять набор ──
+    "routing_enabled": True,
+    # ── интерфейс: выбранный дизайн уведомления VPN ──
+    "notification_design": "default",
+    # ── версия ядра ──
+    "xray_version": RECOMMENDED_XRAY_VERSION,
+    "xray_version_explicit": False,
+    "xray_version_pending_choice": None,
+    "xray_snapshot": None,
     # ── онбординг первого запуска ──
     "onboarding_completed": False,
+    # ── просьба поставить звезду на GitHub ──
+    # Показывается один раз при первом подключении; «Не сейчас» ставит флаг.
+    "star_prompt_dismissed": False,
+    # ── локальный debug-сервер для MCP-агента ──
+    # Порт намеренно запоминающийся: 0xB0D (2831).
+    "debug_enabled": True,
+    "debug_port": 2831,
+    # Список выданных доступов: [{id, name, token, expires_at, created_at}]
+    "debug_grants": [],
+    # Долговременные сессии MCP: [{username, token, created_at}]
+    "debug_sessions": [],
 }
 
 
 class Config:
     def __init__(self, path: Path | None = None) -> None:
-        self._path: Path = path or (Path(__file__).resolve().parent / "cfg" / "app-config.json")
+        self._path: Path = path or (app_paths.config_dir() / "app-config.json")
         self._data: dict[str, Any] = dict(DEFAULTS)
         self.load()
 
@@ -80,6 +114,7 @@ class Config:
 
         self._validate(merged)
         need_save = self._ensure_proxy_credentials(merged)
+        need_save = self._ensure_debug_config(merged) or need_save
         self._data = merged
         if need_save:
             self.save()
@@ -97,6 +132,7 @@ class Config:
                     os.chmod(self._path, 0o600)
                 except OSError:
                     pass
+            app_paths.fix_owner(self._path)
             logger.info("Конфигурация сохранена в %s", self._path)
         except OSError as exc:
             logger.error("Не удалось сохранить конфиг %s: %s", self._path, exc)
@@ -171,3 +207,31 @@ class Config:
         self._data["proxy_password"] = password
         self.save()
         return password
+
+    def _ensure_debug_config(self, data: dict[str, Any]) -> bool:
+        """Гарантирует корректные настройки debug-сервера."""
+        changed = False
+        port = data.get("debug_port")
+        if not isinstance(port, int) or not (1024 <= port <= 65535):
+            data["debug_port"] = DEFAULTS["debug_port"]
+            changed = True
+        if not isinstance(data.get("debug_enabled"), bool):
+            data["debug_enabled"] = DEFAULTS["debug_enabled"]
+            changed = True
+        grants = data.get("debug_grants")
+        if not isinstance(grants, list):
+            data["debug_grants"] = []
+            changed = True
+        sessions = data.get("debug_sessions")
+        if not isinstance(sessions, list):
+            data["debug_sessions"] = []
+            changed = True
+        else:
+            clean = [
+                s for s in sessions
+                if isinstance(s, dict) and s.get("token") and s.get("username")
+            ]
+            if len(clean) != len(sessions):
+                data["debug_sessions"] = clean
+                changed = True
+        return changed

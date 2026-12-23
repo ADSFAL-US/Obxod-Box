@@ -2,8 +2,15 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <style>
   html { color-scheme: dark; }
+  /* Мобильный WebView рисует серый/синий прямоугольник поверх нажатого
+     элемента — на круглых кнопках он торчит квадратом. Гасим подсветку. */
+  * {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
   body {
     margin: 0; padding: 0;
     background: #2d2d2d;
@@ -23,6 +30,14 @@
     --panel-w: min(420px, calc(100vw - 200px));
     --panel-shift: calc(var(--panel-w) / 2);
     --pickers-w: clamp(300px, 70vw, 560px);
+
+    /* Кривые Nothing OS 5.0 (Material 3 emphasized, сняты с framework-res):
+       вход элемента — emphasized decelerate, выход — accelerate. */
+    --ease-in: cubic-bezier(0.05, 0.7, 0.1, 1);
+    --ease-out: cubic-bezier(0.3, 0, 0.4, 0.2);
+    --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+    --dur-in: 0.42s;
+    --dur-out: 0.3s;
   }
 
   /* Узкое окно: на две колонки места нет — панель на всю ширину,
@@ -41,15 +56,15 @@
   .face-area,
   .pickers,
   .toggle-wrapper {
-    transition: left 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: left var(--dur-in) var(--ease-in);
   }
   /* Ширина списка тоже едет плавно. Обе стороны заданы одной структурой
      min(clamp(...), <длина>) — иначе браузер не интерполирует значение. */
   .pickers {
     width: min(var(--pickers-w), 100vw);
     transition:
-      left 0.34s cubic-bezier(0.4, 0, 0.2, 1),
-      width 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+      left var(--dur-in) var(--ease-in),
+      width var(--dur-in) var(--ease-in);
   }
   body.settings-open .face-area,
   body.settings-open .pickers,
@@ -78,7 +93,7 @@
     color: #aaa;
     cursor: pointer;
     box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-    transition: all 0.2s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard);
     z-index: 10;
   }
   .import-btn:hover {
@@ -101,7 +116,7 @@
     color: #aaa;
     cursor: pointer;
     box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-    transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard);
     z-index: 10;
   }
   .refresh-btn:hover {
@@ -353,7 +368,7 @@
     flex-shrink: 0;
     color: #888;
     font-size: 11px;
-    transition: transform 0.2s ease;
+    transition: transform var(--dur-out) var(--ease-standard);
     line-height: 1;
   }
   .picker-card.active .picker-arrow {
@@ -425,14 +440,16 @@
   .status-dot.starting,
   .status-dot.stopping { background: #fbbf24; animation: pulse 1s infinite; }
   .status-dot.error    { background: #ef4444; }
-  .status-dot.network_down { background: #fbbf24; animation: pulse 1.5s infinite; }
+  .status-dot.network_down,
+  .status-dot.paused { background: #fbbf24; animation: pulse 1.5s infinite; }
   @keyframes pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.4; }
   }
   .status-text { color: #aaa; }
   .status-text.error { color: #ef4444; }
-  .status-text.network_down { color: #fbbf24; }
+  .status-text.network_down,
+  .status-text.paused { color: #fbbf24; }
 
   .modal-overlay {
     position: absolute;
@@ -486,7 +503,11 @@
 
   /* ── Диагностика сети ─────────────────────────────────────────── */
   #diagModal,
-  #proxyWarningModal { z-index: 400; }
+  #proxyWarningModal,
+  #ifaceExportModal,
+  #notifyEditorModal,
+  #notifyCreateModal,
+  #notifyHelpModal { z-index: 500; }
   .diag-content {
     width: clamp(300px, 82vw, 540px);
     max-height: 82vh;
@@ -618,7 +639,7 @@
     margin: 0 1px;
     text-align: center;
     line-height: 1.1;
-    transition: all 0.25s ease;
+    transition: background var(--dur-out) var(--ease-standard), color var(--dur-out) var(--ease-standard), box-shadow var(--dur-out) var(--ease-standard);
   }
   .toggle-segment.active {
     background: #1a1a1a;
@@ -639,7 +660,7 @@
     line-height: 1;
     cursor: pointer;
     z-index: 2;
-    transition: opacity 0.2s ease;
+    transition: opacity var(--dur-out) var(--ease-standard);
   }
   .info:hover { opacity: 0.7; }
 
@@ -668,7 +689,7 @@
     opacity: 0;
     visibility: hidden;
     transform: translateX(-10px);
-    transition: all 0.3s ease;
+    transition: opacity var(--dur-out) var(--ease-standard), transform var(--dur-out) var(--ease-standard), visibility 0s linear var(--dur-out);
     z-index: 1000;
     pointer-events: none;
     white-space: normal;
@@ -689,6 +710,8 @@
   }
   /* корень не перехватывает клики: куб и тоггл остаются рабочими */
   .settings-root.open { visibility: visible; }
+  /* Панель тянется пальцем до открытия — корень должен быть виден сразу. */
+  .settings-root.dragging { visibility: visible; }
 
   /* затемнение только у края панели — рабочая область справа остаётся видимой */
   .settings-backdrop {
@@ -716,7 +739,7 @@
     border-right: 1px solid #3a3a3a;
     box-shadow: 4px 0 24px rgba(0,0,0,0.55);
     transform: translateX(-100%);
-    transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform var(--dur-in) var(--ease-in);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -793,6 +816,75 @@
   .settings-item select:focus,
   .settings-item input:focus { border-color: #6c5ce7; }
 
+  /* ── Кастомный выпадающий список ───────────────────────────────── */
+  .cs-native { display: none !important; }
+  .cs-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 92px;
+    max-width: 200px;
+    padding: 6px 10px;
+    background: #3a3a3a;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .cs-wrap:hover { background: #424242; }
+  .cs-wrap.cs-open { border-color: #6c5ce7; }
+  .cs-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cs-label.cs-placeholder { color: #888; }
+  .cs-arrow { color: #888; font-size: 11px; line-height: 1; transition: transform var(--dur-out) var(--ease-standard); }
+  .cs-wrap.cs-open .cs-arrow { transform: rotate(180deg); }
+  .cs-list {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 100%;
+    max-height: 260px;
+    overflow-y: auto;
+    background: #3a3a3a;
+    border: 1px solid #4a4a4a;
+    border-radius: 10px;
+    padding: 4px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    z-index: 400;
+    animation: cs-in 0.14s ease;
+  }
+  @keyframes cs-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .cs-option {
+    padding: 9px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: #ddd;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .cs-option:hover { background: #4a4a4a; color: #fff; }
+  .cs-option.selected { background: #6c5ce7; color: #fff; }
+  .cs-group {
+    padding: 8px 12px 4px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+  }
+
   .settings-hint {
     font-size: 11px;
     color: #888;
@@ -857,9 +949,9 @@
     opacity: 0;
     visibility: hidden;
     transition:
-      transform 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+      transform var(--dur-in) var(--ease-in),
       opacity 0.28s ease,
-      visibility 0s linear 0.34s;
+      visibility 0s linear var(--dur-in);
     z-index: 2;
   }
   .settings-root.full .settings-full {
@@ -867,7 +959,7 @@
     opacity: 1;
     visibility: visible;
     transition:
-      transform 0.34s cubic-bezier(0.4, 0, 0.2, 1),
+      transform var(--dur-in) var(--ease-in),
       opacity 0.28s ease,
       visibility 0s;
   }
@@ -919,6 +1011,78 @@
   }
   .settings-tab:hover { background: #303030; color: #ddd; }
   .settings-tab.active { background: #3a3a3a; color: #fff; font-weight: 600; }
+  .settings-tab.normal { color: #ddd; }
+  .settings-tab.advanced { color: #999; }
+  .settings-tab.advanced:hover { background: #2a2a2a; }
+  .settings-rail-sep { height: 1px; background: #3a3a3a; margin: 8px 6px; }
+  .settings-rail-spacer { flex: 1; }
+  .settings-tab.about { border-top: 1px solid #3a3a3a; margin-top: 8px; }
+
+  .core-pre {
+    max-height: 320px;
+    overflow: auto;
+    background: #1e1e1e;
+    border: 1px solid #3a3a3a;
+    border-radius: 8px;
+    padding: 10px;
+    margin: 8px 0 0;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #ccc;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .settings-hint.warn { color: #e0b341; }
+  .settings-hint.error { color: #e05a5a; }
+
+  .debug-grants {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .debug-grant {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #2f2f2f;
+    border: 1px solid #4a4a4a;
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .debug-grant-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .debug-grant-name {
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .debug-grant-meta {
+    color: #9a9a9a;
+    font-size: 11.5px;
+  }
+  .debug-grant-meta.expired { color: #e05a5a; }
+  .debug-grant-revoke {
+    flex-shrink: 0;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: none;
+    background: #555;
+    color: #ddd;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .debug-grant-revoke:hover { background: #666; }
   .settings-tab.active::before {
     content: '';
     position: absolute;
@@ -957,6 +1121,367 @@
   .settings-page .settings-section { padding: 0; }
   .settings-page .settings-section-title { margin-top: 18px; }
 
+  /* ── Интерфейс: шапка и карточки ──────────────────────────────── */
+  .iface-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .iface-head h3 { margin: 0; }
+  .iface-io {
+    display: flex;
+    gap: 8px;
+  }
+  .iface-io-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid #4a4a4a;
+    background: #333;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .iface-io-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+  .iface-io-btn svg { width: 17px; height: 17px; }
+
+  .iface-card {
+    margin-top: 16px;
+    padding: 14px;
+    border-radius: 14px;
+    background: #333;
+    border: 1px solid #4a4a4a;
+  }
+  .iface-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .iface-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .iface-card-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .iface-card-controls select {
+    flex: 1;
+    min-width: 0;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 8px 10px;
+    font-size: 13px;
+    outline: none;
+    color-scheme: dark;
+  }
+  .iface-card-controls select:focus { border-color: #6c5ce7; }
+  .iface-edit-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .iface-edit-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+  .iface-edit-btn svg { width: 17px; height: 17px; }
+
+  .iface-export-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .iface-export-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .iface-export-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+  }
+  .iface-export-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    color: #e8e8e8;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .iface-export-item:hover { background: #3d3d3d; border-color: #6c5ce7; }
+  .iface-export-item .arrow { color: #8b7cf0; font-size: 13px; }
+
+  /* ── Модалка редактора уведомления ────────────────────────────── */
+  .notify-editor {
+    width: clamp(320px, 86vw, 560px);
+    max-height: 86vh;
+    padding: 0;
+    overflow: hidden;
+  }
+  .notify-editor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid #4a4a4a;
+    flex-shrink: 0;
+  }
+  .notify-editor-head h3 { margin: 0; }
+  .notify-editor-body {
+    overflow-y: auto;
+    padding: 4px 20px 20px;
+  }
+  .notify-editor-body::-webkit-scrollbar { width: 6px; }
+  .notify-editor-body::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+  .notify-editor-body .settings-item select,
+  .notify-editor-body .settings-item input[type="text"] { max-width: 260px; }
+
+  /* ── Превью уведомления ───────────────────────────────────────── */
+  .notify-preview {
+    position: relative;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    border-radius: 14px;
+    padding: 14px;
+    margin-top: 8px;
+  }
+  .notify-preview-toggle {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, color 0.15s, transform 0.18s;
+  }
+  .notify-preview-toggle:hover { background: #3d3d3d; color: #fff; }
+  .notify-preview.collapsed .notify-preview-toggle { transform: rotate(180deg); }
+  .notify-preview.collapsed .notify-preview-sub,
+  .notify-preview.collapsed .notify-preview-actions { display: none; }
+  .notify-preview-content { white-space: pre-line; }
+  .notify-preview-sub { white-space: pre-line; }
+  .notify-preview-icon {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    background: #2f2f2f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #8b7cf0;
+  }
+  .notify-preview-icon svg { width: 22px; height: 22px; fill: currentColor; }
+  .notify-preview-body { flex: 1; min-width: 0; }
+  .notify-preview-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #fff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notify-preview-content {
+    font-size: 12.5px;
+    color: #cfcfcf;
+    margin-top: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: pre-line;
+  }
+  .notify-preview.collapsed .notify-preview-content {
+    white-space: nowrap;
+  }
+  .notify-preview-sub {
+    font-size: 11.5px;
+    color: #8a8a8a;
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notify-preview-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .notify-preview-action {
+    padding: 5px 12px;
+    border-radius: 8px;
+    background: #333;
+    color: #ddd;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  /* ── Выбор иконки ─────────────────────────────────────────────── */
+  .notify-icons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .notify-icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid #4a4a4a;
+    background: #333;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+  }
+  .notify-icon-btn:hover { background: #3d3d3d; color: #fff; }
+  .notify-icon-btn.active {
+    border-color: #6c5ce7;
+    background: #3a3550;
+    color: #fff;
+  }
+  .notify-icon-btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+  .notify-body-item { align-items: flex-start; }
+  .notify-body-item textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 84px;
+    resize: vertical;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 8px 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    outline: none;
+    font-family: inherit;
+  }
+  .notify-body-item textarea:focus { border-color: #6c5ce7; }
+  .notify-help-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .notify-help-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+
+  .notify-stats { display: flex; flex-direction: column; gap: 2px; }
+  .notify-stat-group {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+    margin: 10px 0 2px;
+  }
+  .notify-stat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid #383838;
+    font-size: 13px;
+    color: #ddd;
+  }
+  .notify-stat-row:last-child { border-bottom: none; }
+  .notify-stat-info { flex: 1; min-width: 0; }
+  .notify-stat-label { color: #e8e8e8; }
+  .notify-stat-desc { font-size: 11px; color: #888; line-height: 1.35; margin-top: 2px; }
+
+  .notify-help { width: clamp(320px, 86vw, 560px); max-height: 86vh; padding: 0; overflow: hidden; }
+  .notify-help-body { overflow-y: auto; padding: 12px 20px 20px; }
+  .notify-help-body::-webkit-scrollbar { width: 6px; }
+  .notify-help-body::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+  .notify-help-group {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+    margin: 14px 0 4px;
+  }
+  .notify-help-row {
+    display: flex;
+    gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid #383838;
+    font-size: 12.5px;
+  }
+  .notify-help-row:last-child { border-bottom: none; }
+  .notify-help-code {
+    flex-shrink: 0;
+    min-width: 120px;
+    color: #8b7cf0;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+  }
+  .notify-help-desc { color: #bbb; line-height: 1.4; }
+  .notify-export-text {
+    width: 100%;
+    min-height: 180px;
+    resize: vertical;
+    background: #2d2d2d;
+    border: 1px solid #555;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 10px 12px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    outline: none;
+    box-sizing: border-box;
+  }
+  .notify-export-text:focus { border-color: #6c5ce7; }
+
   .settings-full .settings-item { padding: 12px 0; }
   .settings-full .settings-item select,
   .settings-full .settings-item input[type="text"] { max-width: 260px; }
@@ -981,13 +1506,12 @@
     content: ''; position: absolute;
     height: 18px; width: 18px; left: 3px; bottom: 3px;
     background: #fff; border-radius: 50%;
-    transition: transform 0.2s;
+    transition: transform var(--dur-out) var(--ease-standard);
   }
   .switch input:checked + span { background: #6c5ce7; }
   .switch input:checked + span::before { transform: translateX(18px); }
 
   @media (max-width: 520px), (max-height: 560px) {
-    body { overflow: auto; }
     :root { --pickers-w: clamp(260px, 88vw, 480px); }
     .pickers { top: 58%; }
     .toggle-wrapper { bottom: 16px; }
@@ -995,6 +1519,169 @@
     .picker-list { max-height: 150px; }
     .ping-btn { width: 28px; height: 28px; }
     .active-ping { right: 34px; }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     Мобильная раскладка (Android/iOS): одна колонка, всё в экране.
+     ══════════════════════════════════════════════════════════════════ */
+  @media (max-width: 760px) {
+    :root {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --mobile-pad: 16px;
+    }
+    body {
+      overflow: hidden;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    /* Верхняя панель: кнопки в одну строку, с учётом статус-бара. */
+    .hamburger {
+      top: calc(var(--safe-top) + 10px);
+      left: var(--mobile-pad);
+      padding: 10px;
+      border-radius: 12px;
+    }
+    .import-btn,
+    .refresh-btn {
+      top: calc(var(--safe-top) + 10px);
+      width: 40px;
+      height: 40px;
+    }
+    .import-btn { right: var(--mobile-pad); }
+    .refresh-btn { right: calc(var(--mobile-pad) + 48px); }
+
+    /* Куб — верхняя треть, компактный. */
+    .face-area {
+      top: calc(var(--safe-top) + 22vh);
+      left: 50%;
+    }
+    .face-square {
+      width: clamp(96px, 30vw, 150px);
+      height: clamp(96px, 30vw, 150px);
+      border-width: 5px;
+    }
+    .face-container { padding: 14px; border-radius: 24px; }
+
+    /* Пикеры — под кубом, на всю ширину минус отступы. */
+    .pickers {
+      top: auto;
+      bottom: calc(var(--safe-bottom) + 92px);
+      left: 50%;
+      width: calc(100vw - 2 * var(--mobile-pad));
+      max-width: 520px;
+      gap: 8px;
+    }
+    .picker-card { padding: 12px 14px; min-height: 52px; }
+    .picker-name { font-size: 13px; }
+    .picker-list {
+      max-height: min(46vh, 320px);
+      bottom: calc(100% + 8px);
+    }
+    .picker-item { padding: 12px 12px; }
+    .picker-item .picker-name { font-size: 13px; }
+    .xray-status { font-size: 12px; padding: 4px 2px 0; }
+
+    /* Тоггл режима — над системной панелью. */
+    .toggle-wrapper {
+      bottom: calc(var(--safe-bottom) + 14px);
+      padding: 5px 7px;
+    }
+    .toggle-segment {
+      width: 46px;
+      height: 46px;
+      font-size: 9px;
+    }
+    .info-box {
+      left: 50%;
+      right: auto;
+      bottom: calc(100% + 10px);
+      transform: translateX(-50%) translateY(8px);
+      min-width: 0;
+      width: calc(100vw - 32px);
+      max-width: 420px;
+    }
+    .info-box.visible { transform: translateX(-50%) translateY(0); }
+
+    /* Настройки: панель на весь экран, без сдвига куба. */
+    :root { --panel-w: 100vw; --panel-shift: 0px; }
+    body.settings-open .face-area,
+    body.settings-open .pickers,
+    body.settings-open .toggle-wrapper {
+      left: 50%;
+    }
+    body.settings-open .pickers {
+      width: calc(100vw - 2 * var(--mobile-pad));
+    }
+    .settings-panel { border-right: none; }
+    .settings-header { padding-top: calc(var(--safe-top) + 14px); }
+    .settings-body { padding-bottom: calc(var(--safe-bottom) + 24px); }
+
+    /* Полные настройки: вкладки сверху горизонтальной лентой. */
+    .settings-full { flex-direction: column; }
+    .settings-rail {
+      width: 100%;
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+      padding: calc(var(--safe-top) + 8px) 10px 8px;
+      border-right: none;
+      border-bottom: 1px solid #3a3a3a;
+      overflow-x: auto;
+      overflow-y: hidden;
+      flex-shrink: 0;
+    }
+    .settings-rail::-webkit-scrollbar { height: 0; }
+    .settings-back {
+      margin-bottom: 0;
+      padding: 8px 10px;
+      flex-shrink: 0;
+    }
+    .settings-tab {
+      padding: 8px 12px;
+      flex-shrink: 0;
+      font-size: 12.5px;
+    }
+    .settings-tab.active::before { display: none; }
+    .settings-rail-sep,
+    .settings-rail-spacer { display: none; }
+    .settings-tab.about { border-top: none; margin-top: 0; }
+    .settings-content {
+      padding: 16px var(--mobile-pad) calc(var(--safe-bottom) + 28px);
+    }
+    .settings-page { max-width: none; }
+    /* Строки с полем ввода/списком — в колонку: подпись сверху, контрол снизу. */
+    .settings-item {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .settings-item > label:first-child { flex: 1 1 100%; }
+    .settings-item select,
+    .settings-item input[type="text"],
+    .settings-item input[type="number"] {
+      max-width: none;
+      width: 100%;
+      min-width: 0;
+    }
+    .cs-wrap {
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+      padding: 11px 12px;
+      font-size: 14px;
+    }
+    /* Тоггл режима не должен перекрывать настройки. */
+    body.settings-open .toggle-wrapper { display: none; }
+    .cs-list {
+      left: 0;
+      right: 0;
+      max-height: 46vh;
+    }
+    .cs-option { padding: 12px 14px; font-size: 14px; }
+
+    /* Модалки — на всю ширину. */
+    .modal-content { width: calc(100vw - 32px); max-width: 480px; }
   }
 </style>
 </head>
@@ -1100,6 +1787,141 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="noticeModal">
+    <div class="modal-content">
+      <h3>Предупреждение</h3>
+      <div class="diag-summary" id="noticeText"></div>
+      <div class="modal-actions">
+        <button class="btn-submit" onclick="closeNotice()">Понятно</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="ifaceExportModal">
+    <div class="modal-content">
+      <h3>Экспорт конфига</h3>
+      <div class="iface-export-list" id="ifaceExportList"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeIfaceExport()">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyCreateModal">
+    <div class="modal-content">
+      <h3>Новый дизайн</h3>
+      <input type="text" id="notifyCreateName" maxlength="64" placeholder="Название дизайна">
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeNotifyCreate()">Отмена</button>
+        <button class="btn-submit" onclick="submitNotifyCreate()">Создать</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyEditorModal">
+    <div class="modal-content notify-editor">
+      <div class="notify-editor-head">
+        <h3>Дизайн уведомления</h3>
+        <span class="settings-close" onclick="closeNotifyEditor()">×</span>
+      </div>
+      <div class="notify-editor-body">
+        <div class="settings-section">
+          <div class="settings-section-title">Превью</div>
+          <div class="notify-preview" data-notify-preview>
+            <div class="notify-preview-icon" data-notify-icon></div>
+            <div class="notify-preview-body">
+              <div class="notify-preview-title" data-notify-title>Obxod-BOX</div>
+              <div class="notify-preview-content" data-notify-content></div>
+              <div class="notify-preview-sub" data-notify-sub></div>
+              <div class="notify-preview-actions" data-notify-actions></div>
+            </div>
+            <button type="button" class="notify-preview-toggle" onclick="toggleNotifyPreview()" title="Свернуть / развернуть">▾</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Сохранение</div>
+          <div class="settings-item">
+            <label for="notifyDesignName">Имя дизайна</label>
+            <input type="text" id="notifyDesignName" maxlength="64" placeholder="my-design">
+          </div>
+          <div class="settings-actions">
+            <button type="button" class="btn-submit" onclick="notifyDesignSave()">Сохранить</button>
+            <button type="button" class="btn-cancel" onclick="notifyDesignDelete()">Удалить</button>
+          </div>
+          <div class="settings-hint" id="notifyDesignHint"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Иконка</div>
+          <div class="notify-icons" id="notifyIcons"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Заголовок</div>
+          <div class="settings-item">
+            <label for="notifyTitle">Шаблон title</label>
+            <input type="text" id="notifyTitle" maxlength="200" placeholder="{config} · {total}">
+            <button type="button" class="notify-help-btn" onclick="openNotifyHelp()" title="Что можно вставить">?</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Тело уведомления</div>
+          <div class="settings-item notify-body-item">
+            <label for="notifyBody">Шаблон тела</label>
+            <textarea id="notifyBody" maxlength="1000" rows="4" placeholder="{state} · {speed}"></textarea>
+            <button type="button" class="notify-help-btn" onclick="openNotifyHelp()" title="Что можно вставить">?</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Кнопки</div>
+          <div class="settings-item">
+            <label for="notifyShowPause">Кнопка паузы / отключения</label>
+            <label class="switch">
+              <input type="checkbox" id="notifyShowPause">
+              <span></span>
+            </label>
+          </div>
+          <div class="settings-item">
+            <label for="notifyShowDisconnect">Кнопка «Отключить»</label>
+            <label class="switch">
+              <input type="checkbox" id="notifyShowDisconnect">
+              <span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Мониторинг</div>
+          <div class="notify-stats" id="notifyStats"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyHelpModal">
+    <div class="modal-content notify-help">
+      <div class="notify-editor-head">
+        <h3>Плейсхолдеры шаблона</h3>
+        <span class="settings-close" onclick="closeNotifyHelp()">×</span>
+      </div>
+      <div class="notify-help-body" id="notifyHelpBody"></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="coreChoiceModal">
+    <div class="modal-content">
+      <h3>Обновление ядра</h3>
+      <div class="diag-summary" id="coreChoiceText"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" id="coreChoiceKeep" onclick="resolveCoreChoice('keep')">Оставить</button>
+        <button class="btn-submit" id="coreChoiceUpdate" onclick="resolveCoreChoice('update')">Обновить</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toggle-wrapper">
       <div class="toggle-track">
         <div class="toggle-segment" data-mode="tun">TUN</div>
@@ -1191,57 +2013,94 @@
         <div class="settings-back" onclick="closeFullSettings()">
           <span class="chev">←</span><span>Назад</span>
         </div>
-        <div class="settings-tab active" data-tab="xray">Xray</div>
-        <div class="settings-tab" data-tab="routing">Маршрутизация</div>
-        <div class="settings-tab" data-tab="network">Сеть</div>
-        <div class="settings-tab" data-tab="proxy">Прокси</div>
-        <div class="settings-tab" data-tab="ping">Пинг</div>
-        <div class="settings-tab" data-tab="updates">Обновления</div>
-        <div class="settings-tab" data-tab="about">О приложении</div>
+        <div class="settings-tab normal active" data-tab="client">Клиент</div>
+        <div class="settings-tab normal" data-tab="routing">Маршрутизация</div>
+        <div class="settings-tab normal" data-tab="interface">Интерфейс</div>
+        <div class="settings-rail-sep"></div>
+        <div class="settings-tab advanced" data-tab="proxy">Прокси</div>
+        <div class="settings-tab advanced" data-tab="ping">Пинг</div>
+        <div class="settings-tab advanced" data-tab="core">Ядро</div>
+        <div class="settings-tab advanced" data-tab="debug">MCP</div>
+        <div class="settings-rail-spacer"></div>
+        <div class="settings-tab about" data-tab="about">О приложении</div>
       </div>
 
       <div class="settings-content" id="settingsContent">
 
-        <div class="settings-page active" data-page="xray">
-          <h3>Xray</h3>
-          <div class="settings-section">
-            <div class="settings-item">
-              <label for="setLoglevel">Уровень логирования</label>
-              <select id="setLoglevel">
-                <option value="debug">debug</option>
-                <option value="info">info</option>
-                <option value="warning">warning</option>
-                <option value="error">error</option>
-                <option value="none">none</option>
-              </select>
-            </div>
+        <div class="settings-page active" data-page="client">
+          <h3>Клиент</h3>
 
+          <div class="settings-section">
+            <div class="settings-section-title">Обновления</div>
             <div class="settings-item">
-              <label for="setLogRotate">Хранить лог (мин)</label>
-              <input type="number" id="setLogRotate" min="1" max="1440" step="1">
+              <label for="setAutoUpdate">Включить авто обновления</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutoUpdate">
+                <span></span>
+              </label>
             </div>
           </div>
-        </div>
 
-        <div class="settings-page" data-page="routing">
-          <h3>Маршрутизация</h3>
-          <div class="settings-section">
+          <div class="settings-section" id="autostartSection">
+            <div class="settings-section-title">Автозапуск</div>
             <div class="settings-item">
-              <label for="setRoutingSet">Набор правил</label>
-              <select id="setRoutingSet">
-                <option value="">Без маршрутизации</option>
-              </select>
+              <label for="setAutostart">Запускать при входе в систему</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutostart">
+                <span></span>
+              </label>
             </div>
-
-            <div class="settings-hint" id="routingSetHint">
-              Выберите набор правил, чтобы направлять трафик по гео-признакам.
+            <div class="settings-item" id="autostartBackgroundItem">
+              <label for="setAutostartBackground">Запускать сразу в трей</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutostartBackground">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item" id="autoconnectItem">
+              <label for="setAutoconnect">Подключаться при появлении сети</label>
+              <label class="switch">
+                <input type="checkbox" id="setAutoconnect">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-hint" id="autostartHint">
+              Автозапуск ставится задачей планировщика с правами администратора,
+              чтобы TUN поднимался без запроса UAC при каждом входе.
             </div>
           </div>
-        </div>
 
-        <div class="settings-page" data-page="network">
-          <h3>Сеть</h3>
           <div class="settings-section">
+            <div class="settings-section-title">Подписки</div>
+            <div class="settings-item">
+              <label for="setSubscriptionAutoUpdate">Обновлять подписки раз в час</label>
+              <label class="switch">
+                <input type="checkbox" id="setSubscriptionAutoUpdate">
+                <span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Пинг</div>
+            <div class="settings-item">
+              <label for="setPingOnStartup">Пинговать конфиги при запуске</label>
+              <label class="switch">
+                <input type="checkbox" id="setPingOnStartup">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item">
+              <label for="setPingAfterUpdate">Пинговать после обновления подписки</label>
+              <label class="switch">
+                <input type="checkbox" id="setPingAfterUpdate">
+                <span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Сеть</div>
             <div class="settings-item">
               <label for="setNetWatch">Следить за состоянием сети</label>
               <label class="switch">
@@ -1269,6 +2128,74 @@
                 <input type="checkbox" id="setRestartIface">
                 <span></span>
               </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="routing">
+          <h3>Маршрутизация</h3>
+          <div class="settings-section">
+            <div class="settings-item">
+              <label for="setRoutingEnabled">Применять набор правил</label>
+              <label class="switch">
+                <input type="checkbox" id="setRoutingEnabled">
+                <span></span>
+              </label>
+            </div>
+
+            <div class="settings-item">
+              <label for="setRoutingSet">Набор правил</label>
+              <select id="setRoutingSet">
+                <option value="">Без маршрутизации</option>
+              </select>
+            </div>
+
+            <div class="settings-hint" id="routingSetHint">
+              Выберите набор правил, чтобы направлять трафик по гео-признакам.
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="interface">
+          <div class="iface-head">
+            <h3>Интерфейс</h3>
+            <div class="iface-io">
+              <button type="button" class="iface-io-btn" onclick="ifaceImport()" title="Импорт конфига">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 4v14"/><path d="M6 12l6 6 6-6"/>
+                </svg>
+              </button>
+              <button type="button" class="iface-io-btn" onclick="ifaceExportOpen()" title="Экспорт конфига">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20V6"/><path d="M6 12l6-6 6 6"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="iface-card">
+            <div class="iface-card-head">
+              <span class="iface-card-title">Уведомление</span>
+            </div>
+            <div class="notify-preview" data-notify-preview>
+              <div class="notify-preview-icon" data-notify-icon></div>
+              <div class="notify-preview-body">
+                <div class="notify-preview-title" data-notify-title>Obxod-BOX</div>
+                <div class="notify-preview-content" data-notify-content></div>
+                <div class="notify-preview-sub" data-notify-sub></div>
+                <div class="notify-preview-actions" data-notify-actions></div>
+              </div>
+            </div>
+            <div class="iface-card-controls">
+              <select id="notifyDesignSelect"></select>
+              <button type="button" class="iface-edit-btn" onclick="openNotifyEditor()" title="Редактировать">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                </svg>
+              </button>
             </div>
           </div>
         </div>
@@ -1310,6 +2237,7 @@
             </div>
 
             <div class="settings-hint" id="proxyHint"></div>
+            <div class="settings-hint" id="proxyPortHint"></div>
             <div class="settings-hint" id="proxyApplyHint">
               Изменения прокси применятся при следующем подключении.
             </div>
@@ -1404,16 +2332,119 @@
           </div>
         </div>
 
-        <div class="settings-page" data-page="updates">
-          <h3>Обновления</h3>
+        <div class="settings-page" data-page="core">
+          <h3>Ядро</h3>
           <div class="settings-section">
             <div class="settings-item">
-              <label for="setAutoUpdate">Включить авто обновления</label>
+              <label for="setXrayLogEnabled">Вести лог ядра</label>
               <label class="switch">
-                <input type="checkbox" id="setAutoUpdate">
+                <input type="checkbox" id="setXrayLogEnabled">
                 <span></span>
               </label>
             </div>
+            <div class="settings-hint" id="xrayLogEnabledHint">
+              Лог ядра содержит адреса соединений и может раскрывать, какие
+              сайты вы посещаете. Включайте только для диагностики.
+            </div>
+
+            <div class="settings-item">
+              <label for="setLoglevel">Уровень логирования</label>
+              <select id="setLoglevel">
+                <option value="debug">debug</option>
+                <option value="info">info</option>
+                <option value="warning">warning</option>
+                <option value="error">error</option>
+                <option value="none">none</option>
+              </select>
+            </div>
+
+            <div class="settings-item">
+              <label for="setLogRotate">Хранить лог (мин)</label>
+              <input type="number" id="setLogRotate" min="1" max="1440" step="1">
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Дамп конфигурации</div>
+            <div class="settings-item">
+              <label for="setRuntimeDumpEnabled">Сохранять активный конфиг</label>
+              <label class="switch">
+                <input type="checkbox" id="setRuntimeDumpEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-hint" id="runtimeDumpHint">
+              Файл last-runtime-config.json содержит копию активного конфига
+              ядра (пароль прокси маскируется). Включайте только для диагностики.
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Диагностика</div>
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel"
+                      onclick="showRuntimeConfig()">Показать активный конфиг</button>
+              <button type="button" class="btn-cancel"
+                      onclick="toggleXrayLog()">Открыть лог</button>
+            </div>
+            <div id="runtimeConfigPanel" style="display:none">
+              <div class="settings-actions">
+                <button type="button" class="btn-cancel"
+                        onclick="copyRuntimeConfig()">Скопировать</button>
+              </div>
+              <pre id="runtimeConfigPre" class="core-pre"></pre>
+            </div>
+            <div id="xrayLogPanel" style="display:none">
+              <div class="settings-actions">
+                <button type="button" class="btn-cancel"
+                        onclick="loadMoreXrayLog()">Загрузить ещё</button>
+              </div>
+              <pre id="xrayLogPre" class="core-pre"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="debug">
+          <h3>MCP</h3>
+          <div class="settings-section">
+            <div class="settings-section-title">MCP-сервер</div>
+            <div class="settings-item">
+              <label for="setDebugEnabled">Разрешить подключение агента</label>
+              <label class="switch">
+                <input type="checkbox" id="setDebugEnabled">
+                <span></span>
+              </label>
+            </div>
+            <div class="settings-item">
+              <label for="setDebugPort">Порт</label>
+              <input type="number" id="setDebugPort" min="1024" max="65535" step="1">
+            </div>
+            <div class="settings-hint" id="debugHint">
+              Локальный HTTP-сервер слушает 127.0.0.1. Агент запрашивает доступ —
+              в приложении появляется окно подтверждения с именем и сроком.
+              На Android пробросьте порт: adb forward tcp:2831 tcp:2831.
+            </div>
+          </div>
+
+          <div id="mcpDetails">
+            <div class="settings-section">
+              <div class="settings-section-title">Активные доступы</div>
+              <div id="debugGrantsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugGrantsEmpty">Нет выданных доступов.</div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-section-title">Долговременные сессии</div>
+              <div id="debugSessionsList" class="debug-grants"></div>
+              <div class="settings-hint" id="debugSessionsEmpty">Нет активных сессий.</div>
+            </div>
+
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel" onclick="copyMcpInstruction()">
+                Скопировать инструкцию для агента
+              </button>
+            </div>
+            <div class="settings-hint" id="mcpInstructionHint"></div>
           </div>
         </div>
 
@@ -1421,8 +2452,41 @@
           <h3>О приложении</h3>
           <div class="settings-section">
             <div class="settings-item">
-              <label>Версия</label>
+              <label>Версия клиента</label>
               <span class="settings-value" id="appVersion">__APP_VERSION__</span>
+            </div>
+            <div class="settings-item">
+              <label>Версия ядра</label>
+              <span class="settings-value" id="coreInstalled">—</span>
+            </div>
+            <div class="settings-item">
+              <label for="setCoreVersion">Выбранная версия ядра</label>
+              <select id="setCoreVersion"></select>
+            </div>
+            <div class="settings-hint" id="coreWarning"></div>
+            <div class="settings-actions">
+              <button type="button" class="btn-cancel" id="coreResetBtn"
+                      style="display:none" onclick="resetCoreVersion()">
+                Вернуть рекомендуемую
+              </button>
+              <button type="button" class="btn-cancel"
+                      onclick="updateGeofiles()">Обновить geo-файлы</button>
+            </div>
+            <div class="settings-hint" id="coreBusyHint" style="display:none">
+              Устанавливаю ядро...
+            </div>
+            <div class="settings-hint" id="coreErrorHint" style="display:none"></div>
+          </div>
+
+          <div class="settings-section" id="restartRequiredBlock" style="display:none">
+            <div class="settings-section-title">Требуется перезапуск</div>
+            <div class="settings-hint">
+              Изменения ядра и geo-файлов применятся после перезапуска клиента.
+            </div>
+            <div class="settings-actions">
+              <button type="button" class="btn-submit" onclick="restartApp()">
+                Перезапустить
+              </button>
             </div>
           </div>
         </div>
@@ -1678,7 +2742,15 @@
     }, true);
 
     const initialMode = "__INITIAL_MODE__";
+    const isMobilePlatform = __IS_MOBILE__;
     const segments = document.querySelectorAll('.toggle-segment');
+    if (isMobilePlatform) {
+      // На Android системный TUN называется VPN — подписываем переключатель так.
+      segments.forEach(seg => {
+        if (seg.dataset.mode === 'tun') seg.innerHTML = 'VPN';
+        else if (seg.dataset.mode === 'both') seg.innerHTML = 'VPN<br>+<br>PROXY';
+      });
+    }
     segments.forEach(segment => {
       if (segment.dataset.mode === initialMode) {
         segment.classList.add('active');
@@ -1725,7 +2797,7 @@
       const btn = document.getElementById('refreshBtn');
       if (!btn || btn.classList.contains('busy') || btn.classList.contains('disabled')) return;
       if (!activeProvider) {
-        alert("Сначала выберите или импортируйте провайдера.");
+        window.showNotice("Сначала выберите или импортируйте провайдера.");
         return;
       }
       sendToPython({ action: "update_subscription" });
@@ -2027,7 +3099,7 @@
     // setXrayStatus / setWindowVisible — мост из assets/cube (инжект Python)
 
     window.showImportError = function(errorMsg) {
-      alert("Ошибка импорта: " + errorMsg);
+      window.showNotice("Ошибка импорта: " + errorMsg);
     };
 
     // ── Диагностика сети ─────────────────────────────────────────
@@ -2266,14 +3338,23 @@
       root.classList.remove('full');
       root.classList.add('open');
       document.body.classList.add('settings-open');
+      reportSettingsState();
       refreshCubeAnchor();
+      // Настройки — статичный кадр: гасим rAF-цикл куба (батарея на 120 Гц).
+      if (window.ObxodCube && window.ObxodCube.setStaticMode) {
+        window.ObxodCube.setStaticMode(true);
+      }
     }
     function closeSettings() {
       const root = document.getElementById('settingsRoot');
       if (!root) return;
       root.classList.remove('open', 'full');
       document.body.classList.remove('settings-open');
+      reportSettingsState();
       refreshCubeAnchor();
+      if (window.ObxodCube && window.ObxodCube.setStaticMode) {
+        window.ObxodCube.setStaticMode(false);
+      }
     }
     function openFullSettings() {
       const root = document.getElementById('settingsRoot');
@@ -2286,6 +3367,177 @@
       const root = document.getElementById('settingsRoot');
       if (root) root.classList.remove('full');
     }
+
+    // Системная «назад» (Android): сначала закрываем полные настройки,
+    // затем быстрые. Если закрывать нечего — просим Python завершить
+    // активность (Java уже вернула «обработано», поэтому сама не закроется).
+    window.obxodHandleBack = function () {
+      const root = document.getElementById('settingsRoot');
+      if (root && root.classList.contains('full')) {
+        closeFullSettings();
+        return true;
+      }
+      if (root && root.classList.contains('open')) {
+        closeSettings();
+        return true;
+      }
+      sendToPython({ action: 'back_exit' });
+      return false;
+    };
+
+    // Python должен знать, открыты ли настройки: системная «назад»
+    // закрывает их, а не приложение.
+    function reportSettingsState() {
+      const root = document.getElementById('settingsRoot');
+      const activeTab = document.querySelector('.settings-tab.active');
+      sendToPython({
+        action: 'settings_state',
+        open: !!(root && root.classList.contains('open')),
+        full: !!(root && root.classList.contains('full')),
+        tab: activeTab ? activeTab.dataset.tab : '',
+      });
+    }
+
+    // Свайпы-жесты как «назад» в Nothing OS:
+    //   1) пока палец на экране, карточка следует за ним (с кривой emphasized);
+    //   2) при пересечении порога — вибрация, карточка «вылазит» сильнее;
+    //   3) отпустили за порогом — карточка доезжает, иначе возвращается;
+    //   4) назад: полные настройки уезжают вправо, быстрые выезжают слева.
+    (function installSettingsSwipe() {
+      const MAX_VERTICAL = 80;      // px, свайп должен быть горизонтальным
+      const MAX_DURATION = 900;     // ms
+      const HAPTIC_MS = 12;
+
+      // emphasized decelerate из Nothing OS 5.0: cubic-bezier(.05,.7,.1,1)
+      function bezier(t, p1, p2) {
+        const u = 1 - t;
+        return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t;
+      }
+      function ease(t) {
+        // x(t) по controlX, затем y по найденному t — как в CSS.
+        let lo = 0, hi = 1, mid = 0;
+        for (let i = 0; i < 12; i++) {
+          mid = (lo + hi) / 2;
+          if (bezier(mid, 0.05, 0.1) < t) lo = mid; else hi = mid;
+        }
+        return bezier(mid, 0.7, 1);
+      }
+
+      let startX = 0, startY = 0, startT = 0, tracking = false;
+      let mode = null;          // 'open' | 'close' | 'back'
+      let crossed = false;
+      let width = 1;
+
+      function isBlocked(target) {
+        // Не мешаем спискам, рейлу вкладок, модалкам и полям ввода.
+        return !!(target && target.closest &&
+          target.closest('.picker-list, .modal-overlay, .settings-rail, input, textarea, select'));
+      }
+
+      function quickPanel() { return document.querySelector('.settings-panel'); }
+      function fullPanel() { return document.getElementById('settingsFull'); }
+
+      function setX(el, px) {
+        if (!el) return;
+        el.style.transition = 'none';
+        el.style.transform = 'translateX(' + px + 'px)';
+      }
+
+      function clearX(el) {
+        if (!el) return;
+        el.style.transition = '';
+        el.style.transform = '';
+      }
+
+      function haptic() {
+        sendToPython({ action: 'haptic', ms: HAPTIC_MS });
+      }
+
+      function applyDrag(dx) {
+        // Карточка идёт за пальцем 1:1 в пикселях — без нормировки на
+        // ширину, иначе короткий свайп «выстреливает» её за экран.
+        const shift = Math.max(0, Math.min(width, Math.abs(dx)));
+        if (mode === 'open') {
+          setX(quickPanel(), -width + shift);
+        } else if (mode === 'close') {
+          setX(quickPanel(), -shift);
+        } else if (mode === 'back') {
+          setX(fullPanel(), shift);
+        }
+      }
+
+      function markDragging(on) {
+        const root = document.getElementById('settingsRoot');
+        if (root) root.classList.toggle('dragging', on);
+      }
+
+      document.addEventListener('touchstart', function (e) {
+        if (e.touches.length !== 1) { tracking = false; return; }
+        if (isBlocked(e.target)) { tracking = false; return; }
+        const root = document.getElementById('settingsRoot');
+        if (!root) { tracking = false; return; }
+        const isOpen = root.classList.contains('open');
+        const isFull = root.classList.contains('full');
+        mode = isFull ? 'back' : (isOpen ? 'close' : 'open');
+        const el = mode === 'back' ? fullPanel() : quickPanel();
+        width = (el && el.getBoundingClientRect().width) || 1;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
+        startT = Date.now();
+        crossed = false;
+        tracking = true;
+        markDragging(true);
+      }, { passive: true });
+
+      document.addEventListener('touchmove', function (e) {
+        if (!tracking || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - startX;
+        const dy = Math.abs(t.clientY - startY);
+        if (dy > MAX_VERTICAL) {
+          tracking = false;
+          clearX(quickPanel());
+          clearX(fullPanel());
+          markDragging(false);
+          return;
+        }
+        // Тянем только в сторону действия: открытие и назад — вправо,
+        // закрытие — влево. Обратное движение просто не двигает карточку.
+        const forward = mode === 'close' ? dx < 0 : dx > 0;
+        if (!forward) {
+          crossed = false;
+          applyDrag(0);
+          return;
+        }
+        applyDrag(dx);
+        const threshold = Math.max(60, width * 0.15);
+        if (!crossed && Math.abs(dx) >= threshold) {
+          crossed = true;
+          haptic();
+        }
+      }, { passive: true });
+
+      document.addEventListener('touchend', function (e) {
+        if (!tracking) return;
+        tracking = false;
+        const t = (e.changedTouches && e.changedTouches[0]) || null;
+        const dx = t ? t.clientX - startX : 0;
+        const dy = t ? Math.abs(t.clientY - startY) : 0;
+        const quick = Date.now() - startT <= MAX_DURATION;
+        const commit = crossed && quick && dy <= MAX_VERTICAL;
+        clearX(quickPanel());
+        clearX(fullPanel());
+        markDragging(false);
+        crossed = false;
+        if (!commit) return;
+
+        if (mode === 'open') openSettings();
+        else if (mode === 'close') closeSettings();
+        else if (mode === 'back') closeFullSettings();
+        mode = null;
+      }, { passive: true });
+    })();
 
     // Куб смещается вместе с панелью — пересчитываем точку привязки взгляда.
     function refreshCubeAnchor() {
@@ -2303,10 +3555,23 @@
       });
       const content = document.getElementById('settingsContent');
       if (content) content.scrollTop = 0;
+      reportSettingsState();
     }
 
     document.querySelectorAll('.settings-tab').forEach(tab => {
       tab.addEventListener('click', () => selectSettingsTab(tab.dataset.tab));
+    });
+
+    document.querySelectorAll('.sub-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const name = tab.dataset.subtab;
+        document.querySelectorAll('.sub-tab').forEach(t => {
+          t.classList.toggle('active', t.dataset.subtab === name);
+        });
+        document.querySelectorAll('.sub-page').forEach(p => {
+          p.classList.toggle('active', p.dataset.subpage === name);
+        });
+      });
     });
 
     function sendSetting(key, value) {
@@ -2317,11 +3582,20 @@
     const SETTING_CONTROLS = {
       xray_loglevel:                  [['qLoglevel', 'value'], ['setLoglevel', 'value']],
       xray_log_rotate_minutes:        [['setLogRotate', 'int']],
+      xray_log_enabled:               [['setXrayLogEnabled', 'checked']],
+      runtime_config_dump_enabled:    [['setRuntimeDumpEnabled', 'checked']],
       network_watch_enabled:          [['setNetWatch', 'checked']],
       network_watch_interval:         [['setNetInterval', 'int']],
       network_auto_reconnect:         [['setAutoReconnect', 'checked']],
       network_restart_on_iface_change:[['setRestartIface', 'checked']],
       auto_update_enabled:            [['qAutoUpdate', 'checked'], ['setAutoUpdate', 'checked']],
+      autostart_enabled:              [['setAutostart', 'checked']],
+      autostart_background:           [['setAutostartBackground', 'checked']],
+      autoconnect_enabled:            [['setAutoconnect', 'checked']],
+      subscription_auto_update_enabled: [['setSubscriptionAutoUpdate', 'checked']],
+      ping_on_startup:                [['setPingOnStartup', 'checked']],
+      ping_after_subscription_update: [['setPingAfterUpdate', 'checked']],
+      routing_enabled:                [['setRoutingEnabled', 'checked']],
       ping_url:                       [['setPingUrl', 'url']],
       ping_timeout:                   [['setPingTimeout', 'int']],
       ping_concurrency:               [['setPingConcurrency', 'int']],
@@ -2337,6 +3611,8 @@
       proxy_auth_enabled:             [['setProxyAuth', 'checked']],
       proxy_username:                 [['setProxyUsername', 'value']],
       proxy_password:                 [['setProxyPassword', 'value']],
+      debug_enabled:                  [['setDebugEnabled', 'checked']],
+      debug_port:                     [['setDebugPort', 'int']],
     };
 
     function applySettingValue(key, value) {
@@ -2377,6 +3653,15 @@
             if (key === 'proxy_listen' || key === 'proxy_auth_enabled') {
               updateProxyHint();
             }
+            if (key === 'autostart_enabled' || key === 'autostart_background') {
+              updateAutostartVisibility();
+            }
+            if (key === 'routing_enabled') {
+              updateRoutingEnabledState();
+            }
+            if (key === 'debug_enabled') {
+              updateMcpDetailsVisibility(!!value);
+            }
             if (key.startsWith('ping_')) {
               renderList();
               updateActivePing();
@@ -2400,8 +3685,22 @@
       });
     })();
 
-    function updateRoutingHint() {
-      const el = document.getElementById('setRoutingSet');
+    function updateAutostartVisibility() {
+      const enabled = document.getElementById('setAutostart');
+      const on = !!(enabled && enabled.checked);
+      ['autostartBackgroundItem', 'autoconnectItem'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = on ? '' : 'none';
+      });
+    }
+
+    function updateRoutingEnabledState() {
+      const toggle = document.getElementById('setRoutingEnabled');
+      const select = document.getElementById('setRoutingSet');
+      if (select) select.disabled = !(toggle && toggle.checked);
+    }
+
+    function updateRoutingHint() {      const el = document.getElementById('setRoutingSet');
       if (!el) return;
       const opt = el.options[el.selectedIndex];
       let text;
@@ -2443,8 +3742,138 @@
       }
     }
 
+    function updateProxyPortHint(port) {
+      const el = document.getElementById('proxyPortHint');
+      if (!el) return;
+      el.textContent = port
+        ? 'Порт прокси: ' + port + ' (HTTP/SOCKS5).'
+        : '';
+    }
+
     function regenerateProxyPassword() {
       sendToPython({ action: "regenerate_proxy_password" });
+    }
+
+    function renderDebugGrants(grants) {
+      const list = document.getElementById('debugGrantsList');
+      const empty = document.getElementById('debugGrantsEmpty');
+      if (!list) return;
+      list.innerHTML = '';
+      const items = Array.isArray(grants) ? grants : [];
+      if (empty) empty.style.display = items.length ? 'none' : '';
+      items.forEach(g => {
+        const row = document.createElement('div');
+        row.className = 'debug-grant';
+        const info = document.createElement('div');
+        info.className = 'debug-grant-info';
+        const name = document.createElement('div');
+        name.className = 'debug-grant-name';
+        name.textContent = g.name || '—';
+        const meta = document.createElement('div');
+        meta.className = 'debug-grant-meta' + (g.expired ? ' expired' : '');
+        const exp = g.expires_at ? new Date(g.expires_at * 1000) : null;
+        meta.textContent = g.expired
+          ? 'Срок истёк'
+          : (exp ? 'До ' + exp.toLocaleString() : 'Бессрочно');
+        info.appendChild(name);
+        info.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'debug-grant-revoke';
+        btn.textContent = 'Отозвать';
+        btn.addEventListener('click', () => {
+          sendToPython({ action: 'debug_revoke_grant', id: g.id });
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        list.appendChild(row);
+      });
+    }
+
+    function renderDebugSessions(sessions) {
+      const list = document.getElementById('debugSessionsList');
+      const empty = document.getElementById('debugSessionsEmpty');
+      if (!list) return;
+      list.innerHTML = '';
+      const items = Array.isArray(sessions) ? sessions : [];
+      if (empty) empty.style.display = items.length ? 'none' : '';
+      items.forEach(s => {
+        const row = document.createElement('div');
+        row.className = 'debug-grant';
+        const info = document.createElement('div');
+        info.className = 'debug-grant-info';
+        const name = document.createElement('div');
+        name.className = 'debug-grant-name';
+        name.textContent = s.username || '—';
+        const meta = document.createElement('div');
+        meta.className = 'debug-grant-meta';
+        const created = s.created_at ? new Date(s.created_at * 1000) : null;
+        meta.textContent = created
+          ? 'С ' + created.toLocaleString()
+          : 'Бессрочная';
+        info.appendChild(name);
+        info.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'debug-grant-revoke';
+        btn.textContent = 'Отозвать';
+        btn.addEventListener('click', () => {
+          sendToPython({ action: 'debug_revoke_session', username: s.username });
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        list.appendChild(row);
+      });
+    }
+
+    function updateMcpDetailsVisibility(enabled) {
+      const details = document.getElementById('mcpDetails');
+      if (details) details.style.display = enabled ? '' : 'none';
+    }
+
+    function copyMcpInstruction() {
+      const portEl = document.getElementById('setDebugPort');
+      const port = (portEl && portEl.value) || '2831';
+      const ip = window.__obxodDebugLanIp || '127.0.0.1';
+      const base = 'http://' + ip + ':' + port;
+      const text = [
+        'Ты подключаешься к Obxod-BOX через локальный MCP debug API.',
+        'Адрес: ' + base,
+        '',
+        '1. Проверь доступность: GET ' + base + '/health',
+        '2. Запроси долговременную сессию: POST ' + base + '/session/request',
+        '   body: {"name": "<твоё имя агента>"}',
+        '   Пользователь подтвердит запрос в приложении и получит 6-значный код.',
+        '3. Дождись ввода кода: GET ' + base + '/session/wait?name=<имя>&code=<код>',
+        '   Ответ: {ok, username, token, prompt}. Сохрани username и token.',
+        '4. Дальше передавай заголовки:',
+        '   X-Agent-Name: <username>',
+        '   Authorization: Bearer <token>',
+        '',
+        'Если нужен разовый доступ вместо сессии: POST ' + base + '/access/request',
+        'body: {"name": "<имя>", "ttl_minutes": 30}.',
+        '',
+        'На Android перед подключением: adb forward tcp:' + port + ' tcp:' + port,
+      ].join('\n');
+      const hint = document.getElementById('mcpInstructionHint');
+      const done = () => {
+        if (hint) hint.textContent = 'Инструкция скопирована в буфер обмена.';
+      };
+      const fallback = () => {
+        // WebView без user-gesture не даёт navigator.clipboard — копируем
+        // через системный ClipboardManager из Python.
+        if (typeof sendToPython === 'function') {
+          sendToPython({ action: 'copy_text', text: text });
+          done();
+        } else if (hint) {
+          hint.textContent = 'Буфер обмена недоступен.';
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
     }
 
     window.showProxyWarning = function(message) {
@@ -2453,9 +3882,69 @@
       document.getElementById('proxyWarningModal').style.display = 'flex';
     };
 
+    window.showNotice = function(message) {
+      const el = document.getElementById('noticeText');
+      if (el) el.textContent = message || '';
+      document.getElementById('noticeModal').style.display = 'flex';
+    };
+
+    function closeNotice() {
+      document.getElementById('noticeModal').style.display = 'none';
+    }
+
     function closeProxyWarning() {
       document.getElementById('proxyWarningModal').style.display = 'none';
     }
+
+    // Тряска телефона закрывает верхнее информационное/предупреждающее окно.
+    window.obxodDismissWarning = function() {
+      const notice = document.getElementById('noticeModal');
+      if (notice && getComputedStyle(notice).display !== 'none') {
+        closeNotice();
+        return true;
+      }
+      const proxy = document.getElementById('proxyWarningModal');
+      if (proxy && getComputedStyle(proxy).display !== 'none') {
+        cancelProxyWarning();
+        return true;
+      }
+      const diag = document.getElementById('diagModal');
+      if (diag && getComputedStyle(diag).display !== 'none') {
+        window.closeDiagnostics();
+        return true;
+      }
+      const coreChoice = document.getElementById('coreChoiceModal');
+      if (coreChoice && getComputedStyle(coreChoice).display !== 'none') {
+        resolveCoreChoice('keep');
+        return true;
+      }
+      const importModal = document.getElementById('importModal');
+      if (importModal && getComputedStyle(importModal).display !== 'none') {
+        closeImportModal();
+        return true;
+      }
+      const ifaceExport = document.getElementById('ifaceExportModal');
+      if (ifaceExport && getComputedStyle(ifaceExport).display !== 'none') {
+        closeIfaceExport();
+        return true;
+      }
+      const notifyEditor = document.getElementById('notifyEditorModal');
+      if (notifyEditor && getComputedStyle(notifyEditor).display !== 'none') {
+        closeNotifyEditor();
+        return true;
+      }
+      const notifyCreate = document.getElementById('notifyCreateModal');
+      if (notifyCreate && getComputedStyle(notifyCreate).display !== 'none') {
+        closeNotifyCreate();
+        return true;
+      }
+      const notifyHelp = document.getElementById('notifyHelpModal');
+      if (notifyHelp && getComputedStyle(notifyHelp).display !== 'none') {
+        closeNotifyHelp();
+        return true;
+      }
+      return false;
+    };
 
     function cancelProxyWarning() {
       closeProxyWarning();
@@ -2468,6 +3957,423 @@
       closeProxyWarning();
       sendToPython({ action: "toggle_connection", force_insecure: true });
     }
+
+    // ── Дизайны уведомления VPN ─────────────────────────────────────
+    let notifyIcons = [];
+    let notifyDesigns = [];
+    let notifyStatsCatalog = [];
+    let notifyActiveName = 'default';
+    let notifyPreviewCollapsed = false;
+    let notifyCurrent = {
+      version: 1, name: 'default', title: '{config} · {total}',
+      body: '{state} · {speed}\n{volume}',
+      icon: 'shield', show_pause: true, show_disconnect: true,
+      stats: { state: true, speed: true, volume: true },
+    };
+
+    function notifyIconSvg(id) {
+      const item = notifyIcons.find(i => i.id === id) || notifyIcons[0];
+      if (!item) return '';
+      return '<svg viewBox="0 0 24 24"><path d="' + item.svg + '"/></svg>';
+    }
+
+    function formatNotifyBytes(value) {
+      let n = Math.max(0, Number(value) || 0);
+      if (n < 1024) return Math.round(n) + ' B';
+      const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
+      for (let i = 0; i < units.length; i++) {
+        n /= 1024;
+        if (n < 1024) return n.toFixed(1) + ' ' + units[i];
+      }
+      return (n / 1024).toFixed(1) + ' ПБ';
+    }
+
+    function notifyStatEnabled(id) {
+      return !!(notifyCurrent.stats && notifyCurrent.stats[id]);
+    }
+
+    function renderNotifyPreview() {
+      const d = notifyCurrent;
+      const configName = '🇩🇪 STABLE';
+      const state = 'Подключено';
+      const speedDown = formatNotifyBytes(1250000) + '/с';
+      const speedUp = formatNotifyBytes(120000) + '/с';
+      const speed = '↓ ' + speedDown + '   ↑ ' + speedUp;
+      const down = formatNotifyBytes(128000000);
+      const up = formatNotifyBytes(12000000);
+      const total = formatNotifyBytes(140000000);
+      const volume = 'Загружено ' + down + ' · Отгружено ' + up;
+      const values = {
+        config: configName, note: configName, state: state,
+        speed: speed, speed_down: speedDown, speed_up: speedUp,
+        down: down, up: up, total: total, volume: volume,
+        inbound_up: formatNotifyBytes(12000000),
+        inbound_down: formatNotifyBytes(128000000),
+        proxy_up: formatNotifyBytes(4000000),
+        proxy_down: formatNotifyBytes(32000000),
+        outbound_up: formatNotifyBytes(16000000),
+        outbound_down: formatNotifyBytes(160000000),
+        user_up: formatNotifyBytes(12000000),
+        user_down: formatNotifyBytes(128000000),
+        online_users: '1',
+        system: 'CPU 2% · RAM 48 МБ',
+      };
+      // Выключенные статы не подставляются.
+      (notifyStatsCatalog || []).forEach(item => {
+        if (!notifyStatEnabled(item.id)) {
+          (item.placeholders || []).forEach(ph => { values[ph] = ''; });
+        }
+      });
+      const renderTpl = (tpl) => {
+        let out = String(tpl || '');
+        Object.keys(values).forEach(k => {
+          out = out.split('{' + k + '}').join(values[k]);
+        });
+        return out;
+      };
+      let title = renderTpl(d.title);
+      if (!title) title = configName;
+      const body = renderTpl(d.body);
+      const lines = body.split('\n').map(s => s.trim()).filter(Boolean);
+      const content = lines[0] || '';
+
+      document.querySelectorAll('[data-notify-preview]').forEach(preview => {
+        preview.classList.toggle('collapsed', notifyPreviewCollapsed);
+        const iconEl = preview.querySelector('[data-notify-icon]');
+        if (iconEl) iconEl.innerHTML = notifyIconSvg(d.icon);
+        const titleEl = preview.querySelector('[data-notify-title]');
+        if (titleEl) titleEl.textContent = title;
+        const contentEl = preview.querySelector('[data-notify-content]');
+        if (contentEl) {
+          contentEl.textContent = notifyPreviewCollapsed ? content : body;
+        }
+        const subEl = preview.querySelector('[data-notify-sub]');
+        if (subEl) subEl.textContent = '';
+
+        const actionsEl = preview.querySelector('[data-notify-actions]');
+        if (actionsEl) {
+          actionsEl.innerHTML = '';
+          if (d.show_pause) {
+            const b = document.createElement('span');
+            b.className = 'notify-preview-action';
+            b.textContent = 'Пауза';
+            actionsEl.appendChild(b);
+          }
+          if (d.show_disconnect) {
+            const b = document.createElement('span');
+            b.className = 'notify-preview-action';
+            b.textContent = 'Отключить';
+            actionsEl.appendChild(b);
+          }
+        }
+      });
+    }
+
+    function toggleNotifyPreview() {
+      notifyPreviewCollapsed = !notifyPreviewCollapsed;
+      renderNotifyPreview();
+    }
+
+    function openNotifyHelp() {
+      const body = document.getElementById('notifyHelpBody');
+      if (body) {
+        body.innerHTML = '';
+        const groups = {};
+        (notifyStatsCatalog || []).forEach(item => {
+          const g = item.group || 'Прочее';
+          (groups[g] = groups[g] || []).push(item);
+        });
+        Object.keys(groups).forEach(group => {
+          const title = document.createElement('div');
+          title.className = 'notify-help-group';
+          title.textContent = group;
+          body.appendChild(title);
+          groups[group].forEach(item => {
+            (item.placeholders || []).forEach(ph => {
+              const row = document.createElement('div');
+              row.className = 'notify-help-row';
+              const code = document.createElement('div');
+              code.className = 'notify-help-code';
+              code.textContent = '{' + ph + '}';
+              const desc = document.createElement('div');
+              desc.className = 'notify-help-desc';
+              desc.textContent = item.label + ' — ' + item.description;
+              row.appendChild(code);
+              row.appendChild(desc);
+              body.appendChild(row);
+            });
+          });
+        });
+      }
+      const modal = document.getElementById('notifyHelpModal');
+      if (modal) modal.style.display = 'flex';
+    }
+
+    function closeNotifyHelp() {
+      const modal = document.getElementById('notifyHelpModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function openNotifyEditor() {
+      const modal = document.getElementById('notifyEditorModal');
+      if (modal) modal.style.display = 'flex';
+      renderNotifyIcons();
+      renderNotifyStats();
+      renderNotifyPreview();
+    }
+
+    function closeNotifyEditor() {
+      const modal = document.getElementById('notifyEditorModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function renderNotifyIcons() {
+      const root = document.getElementById('notifyIcons');
+      if (!root) return;
+      root.innerHTML = '';
+      notifyIcons.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'notify-icon-btn' + (notifyCurrent.icon === item.id ? ' active' : '');
+        btn.title = item.label || item.id;
+        btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + item.svg + '"/></svg>';
+        btn.addEventListener('click', () => {
+          notifyCurrent.icon = item.id;
+          renderNotifyIcons();
+          renderNotifyPreview();
+        });
+        root.appendChild(btn);
+      });
+    }
+
+    function renderNotifyStats() {
+      const root = document.getElementById('notifyStats');
+      if (!root) return;
+      root.innerHTML = '';
+      const groups = {};
+      (notifyStatsCatalog || []).forEach(item => {
+        const g = item.group || 'Прочее';
+        (groups[g] = groups[g] || []).push(item);
+      });
+      Object.keys(groups).forEach(group => {
+        const title = document.createElement('div');
+        title.className = 'notify-stat-group';
+        title.textContent = group;
+        root.appendChild(title);
+        groups[group].forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'notify-stat-row';
+          const info = document.createElement('div');
+          info.className = 'notify-stat-info';
+          const label = document.createElement('div');
+          label.className = 'notify-stat-label';
+          label.textContent = item.label;
+          const desc = document.createElement('div');
+          desc.className = 'notify-stat-desc';
+          desc.textContent = item.description;
+          info.appendChild(label);
+          info.appendChild(desc);
+          const sw = document.createElement('label');
+          sw.className = 'switch';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = notifyStatEnabled(item.id);
+          input.addEventListener('change', () => {
+            notifyCurrent.stats[item.id] = input.checked;
+            renderNotifyPreview();
+          });
+          const span = document.createElement('span');
+          sw.appendChild(input);
+          sw.appendChild(span);
+          row.appendChild(info);
+          row.appendChild(sw);
+          root.appendChild(row);
+        });
+      });
+    }
+
+    function renderNotifyDesigns() {
+      const select = document.getElementById('notifyDesignSelect');
+      if (!select) return;
+      select.innerHTML = '';
+      notifyDesigns.forEach(d => {
+        const o = document.createElement('option');
+        o.value = d.name;
+        o.textContent = d.name;
+        select.appendChild(o);
+      });
+      const createOpt = document.createElement('option');
+      createOpt.value = '__create__';
+      createOpt.textContent = '+ Создать новый';
+      select.appendChild(createOpt);
+      select.value = notifyActiveName || 'default';
+    }
+
+    function openNotifyCreate() {
+      const input = document.getElementById('notifyCreateName');
+      if (input) input.value = '';
+      const modal = document.getElementById('notifyCreateModal');
+      if (modal) modal.style.display = 'flex';
+      if (input) input.focus();
+    }
+
+    function closeNotifyCreate() {
+      const modal = document.getElementById('notifyCreateModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function submitNotifyCreate() {
+      const input = document.getElementById('notifyCreateName');
+      const name = (input && input.value || '').trim();
+      if (!name) return;
+      closeNotifyCreate();
+      const design = Object.assign({}, notifyCurrent, { name: name });
+      sendToPython({ action: 'notification_design_save', name: name, design: design });
+      // Сразу открываем редактор нового дизайна.
+      notifyCurrent = Object.assign({}, notifyCurrent, design);
+      const nameEl = document.getElementById('notifyDesignName');
+      if (nameEl) nameEl.value = name;
+      openNotifyEditor();
+    }
+
+    (function bindNotifyDesignSelect() {
+      const select = document.getElementById('notifyDesignSelect');
+      if (!select) return;
+      select.addEventListener('change', () => {
+        if (!select.value) return;
+        if (select.value === '__create__') {
+          select.value = notifyActiveName || 'default';
+          openNotifyCreate();
+          return;
+        }
+        sendToPython({ action: 'notification_design_select', name: select.value });
+      });
+    })();
+
+    function applyNotifyDesignToControls(design) {
+      notifyCurrent = Object.assign({}, notifyCurrent, design || {});
+      const stats = {};
+      (notifyStatsCatalog || []).forEach(item => {
+        stats[item.id] = !!(design && design.stats && design.stats[item.id]);
+      });
+      notifyCurrent.stats = stats;
+      const titleEl = document.getElementById('notifyTitle');
+      if (titleEl) titleEl.value = notifyCurrent.title || '';
+      const bodyEl = document.getElementById('notifyBody');
+      if (bodyEl) bodyEl.value = notifyCurrent.body || '';
+      const pauseEl = document.getElementById('notifyShowPause');
+      if (pauseEl) pauseEl.checked = notifyCurrent.show_pause !== false;
+      const discEl = document.getElementById('notifyShowDisconnect');
+      if (discEl) discEl.checked = notifyCurrent.show_disconnect !== false;
+      const nameEl = document.getElementById('notifyDesignName');
+      if (nameEl) nameEl.value = notifyCurrent.name || '';
+      renderNotifyIcons();
+      renderNotifyStats();
+      renderNotifyPreview();
+    }
+
+    function notifyDesignDelete() {
+      const name = notifyCurrent.name || notifyActiveName || 'default';
+      if (name === 'default') {
+        const hint = document.getElementById('notifyDesignHint');
+        if (hint) hint.textContent = 'Базовый дизайн удалить нельзя.';
+        return;
+      }
+      sendToPython({ action: 'notification_design_delete', name: name });
+      closeNotifyEditor();
+    }
+
+    function notifyDesignSave() {
+      const nameEl = document.getElementById('notifyDesignName');
+      const name = (nameEl && nameEl.value || '').trim();
+      if (!name) {
+        const hint = document.getElementById('notifyDesignHint');
+        if (hint) hint.textContent = 'Укажите имя дизайна.';
+        return;
+      }
+      const design = Object.assign({}, notifyCurrent, { name: name });
+      sendToPython({ action: 'notification_design_save', name: name, design: design });
+      closeNotifyEditor();
+    }
+
+    // ── Импорт / экспорт конфигов интерфейса ────────────────────────
+    function ifaceImport() {
+      sendToPython({ action: 'iface_import' });
+    }
+
+    function ifaceExportOpen() {
+      const list = document.getElementById('ifaceExportList');
+      if (list) {
+        list.innerHTML = '';
+        const group = document.createElement('div');
+        group.className = 'iface-export-group';
+        const label = document.createElement('div');
+        label.className = 'iface-export-label';
+        label.textContent = 'Уведомление';
+        group.appendChild(label);
+        notifyDesigns.forEach(d => {
+          const item = document.createElement('div');
+          item.className = 'iface-export-item';
+          item.innerHTML = '<span></span><span class="arrow">→</span>';
+          item.firstChild.textContent = d.name;
+          item.addEventListener('click', () => {
+            closeIfaceExport();
+            sendToPython({ action: 'iface_export', type: 'notification', name: d.name });
+          });
+          group.appendChild(item);
+        });
+        list.appendChild(group);
+      }
+      const modal = document.getElementById('ifaceExportModal');
+      if (modal) modal.style.display = 'flex';
+    }
+
+    function closeIfaceExport() {
+      const modal = document.getElementById('ifaceExportModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    (function bindNotifyControls() {
+      const titleEl = document.getElementById('notifyTitle');
+      if (titleEl) {
+        titleEl.addEventListener('input', () => {
+          notifyCurrent.title = titleEl.value;
+          renderNotifyPreview();
+        });
+      }
+      const bodyEl = document.getElementById('notifyBody');
+      if (bodyEl) {
+        bodyEl.addEventListener('input', () => {
+          notifyCurrent.body = bodyEl.value;
+          renderNotifyPreview();
+        });
+      }
+      const bindToggle = (id, apply) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', () => {
+          apply(el.checked);
+          renderNotifyPreview();
+        });
+      };
+      bindToggle('notifyShowPause', v => { notifyCurrent.show_pause = v; });
+      bindToggle('notifyShowDisconnect', v => { notifyCurrent.show_disconnect = v; });
+    })();
+
+    window.setNotificationDesigns = function(designs, active, icons, statsCatalog) {
+      notifyIcons = Array.isArray(icons) ? icons : [];
+      notifyDesigns = Array.isArray(designs) ? designs : [];
+      if (Array.isArray(statsCatalog)) notifyStatsCatalog = statsCatalog;
+      notifyActiveName = active || 'default';
+      renderNotifyDesigns();
+      const current = notifyDesigns.find(d => d.name === notifyActiveName) || notifyDesigns[0];
+      if (current) applyNotifyDesignToControls(current);
+      else {
+        renderNotifyIcons();
+        renderNotifyStats();
+        renderNotifyPreview();
+      }
+    };
 
     window.setRoutingSets = function(sets, active) {
       ['qRoutingSet', 'setRoutingSet'].forEach(id => {
@@ -2496,6 +4402,8 @@
       if (!cfg || typeof cfg !== 'object') return;
       applySettingValue('xray_loglevel',                   cfg.xray_loglevel || 'warning');
       applySettingValue('xray_log_rotate_minutes',         cfg.xray_log_rotate_minutes ?? 10);
+      applySettingValue('xray_log_enabled',                cfg.xray_log_enabled === true);
+      applySettingValue('runtime_config_dump_enabled',     cfg.runtime_config_dump_enabled === true);
       applySettingValue('network_watch_enabled',           cfg.network_watch_enabled !== false);
       applySettingValue('network_watch_interval',          cfg.network_watch_interval ?? 2);
       applySettingValue('network_auto_reconnect',          cfg.network_auto_reconnect !== false);
@@ -2517,7 +4425,60 @@
       applySettingValue('proxy_auth_enabled',              cfg.proxy_auth_enabled !== false);
       applySettingValue('proxy_username',                  cfg.proxy_username || 'obxod');
       applySettingValue('proxy_password',                  cfg.proxy_password || '');
+      updateProxyPortHint(cfg.proxy_port);
+      applySettingValue('autostart_enabled',               cfg.autostart_enabled === true);
+      applySettingValue('autostart_background',            cfg.autostart_background !== false);
+      applySettingValue('autoconnect_enabled',             cfg.autoconnect_enabled === true);
+      applySettingValue('subscription_auto_update_enabled', cfg.subscription_auto_update_enabled !== false);
+      applySettingValue('ping_on_startup',                 cfg.ping_on_startup === true);
+      applySettingValue('ping_after_subscription_update',  cfg.ping_after_subscription_update === true);
+      applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
+      if (Array.isArray(cfg.notification_designs)) {
+        window.setNotificationDesigns(
+          cfg.notification_designs,
+          cfg.notification_design || 'default',
+          cfg.notification_icons || [],
+          cfg.notification_stats_catalog || []
+        );
+      }
+      applySettingValue('debug_enabled',                   cfg.debug_enabled !== false);
+      applySettingValue('debug_port',                      cfg.debug_port ?? 2831);
+      updateMcpDetailsVisibility(cfg.debug_enabled !== false);
+      renderDebugGrants(cfg.debug_grants || []);
+      renderDebugSessions(cfg.debug_sessions || []);
+      window.__obxodDebugLanIp = cfg.debug_lan_ip || '127.0.0.1';
       updateProxyHint();
+      updateAutostartVisibility();
+      updateRoutingEnabledState();
+
+      const autostartSection = document.getElementById('autostartSection');
+      if (autostartSection) {
+        autostartSection.style.display = cfg.autostart_supported === false ? 'none' : '';
+      }
+
+      // Платформы без системного TUN: оставляем только PROXY.
+      if (cfg.tun_supported === false) {
+        document.querySelectorAll('.toggle-segment').forEach(seg => {
+          if (seg.dataset.mode !== 'proxy') seg.style.display = 'none';
+        });
+        const infoBox = document.querySelector('.info-box');
+        if (infoBox) {
+          infoBox.innerHTML =
+            '<strong>Инфо:</strong> На этой платформе доступен только режим ' +
+            '<strong>PROXY</strong> — локальный HTTP/SOCKS прокси.';
+        }
+      }
+
+      const coreOff = cfg.core_switch_supported === false;
+      const coreSelect = document.getElementById('setCoreVersion');
+      if (coreSelect) {
+        const row = coreSelect.closest('.settings-item');
+        if (row) row.style.display = coreOff ? 'none' : '';
+      }
+      ['coreWarning', 'coreResetBtn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && coreOff) el.style.display = 'none';
+      });
 
       const rs = document.getElementById('setRoutingSet');
       if (rs && rs.options.length > 0) {
@@ -2531,6 +4492,438 @@
 
     renderProviderCard();
     renderConfigCard();
+
+    // ── Ядро: версия, лог, активный конфиг ──────────────────────────
+    let coreInfo = null;
+    let xrayLogOffset = 0;
+    let xrayLogSize = 0;
+    let xrayLogTimer = null;
+
+    window.setCoreInfo = function(info) {
+      if (!info || typeof info !== 'object') return;
+      coreInfo = info;
+      // На Android версия ядра фиксирована сборкой: показываем её, но
+      // не даём переключать (список версий скрыт в setSettings).
+      if (info.core_switch_supported === false) {
+        const installedEl = document.getElementById('coreInstalled');
+        if (installedEl) installedEl.textContent = info.installed || '—';
+        return;
+      }
+      const installed = document.getElementById('coreInstalled');
+      if (installed) installed.textContent = info.installed || '—';
+
+      const select = document.getElementById('setCoreVersion');
+      if (select) {
+        select.innerHTML = '';
+        const supported = new Set(info.supported || []);
+        const releases = info.releases || [];
+        const known = new Set(releases.map(r => r[0]));
+
+        if (info.selected && !known.has(info.selected)) {
+          const o = document.createElement('option');
+          o.value = info.selected;
+          o.textContent = info.selected + ' (нет в списке)';
+          select.appendChild(o);
+        }
+
+        const groups = [
+          ['Поддерживаемые', releases.filter(r => supported.has(r[0]))],
+          ['Другие (в т.ч. беты)', releases.filter(r => !supported.has(r[0]))],
+        ];
+        groups.forEach(([label, items]) => {
+          if (!items.length) return;
+          const g = document.createElement('optgroup');
+          g.label = label;
+          items.forEach(([version, prerelease]) => {
+            const o = document.createElement('option');
+            o.value = version;
+            o.textContent = version + (prerelease ? ' (beta)' : '');
+            g.appendChild(o);
+          });
+          select.appendChild(g);
+        });
+        select.value = info.selected || '';
+      }
+
+      const warning = document.getElementById('coreWarning');
+      if (warning) {
+        const selected = info.selected;
+        const supported = new Set(info.supported || []);
+        const releases = new Map((info.releases || []).map(r => [r[0], r[1]]));
+        let text = '';
+        let cls = '';
+        if (selected && selected !== info.recommended) {
+          if (supported.has(selected)) {
+            text = 'Версия не рекомендована, но поддерживается.';
+            cls = 'warn';
+          } else {
+            text = 'Версия вне поддерживаемого диапазона. Возможны сбои и несовместимость конфигов.';
+            cls = 'error';
+            if (releases.get(selected)) text += ' Это предварительная сборка.';
+          }
+        }
+        warning.textContent = text;
+        warning.className = 'settings-hint' + (cls ? ' ' + cls : '');
+      }
+
+      const resetBtn = document.getElementById('coreResetBtn');
+      if (resetBtn) resetBtn.style.display = info.explicit ? '' : 'none';
+    };
+
+    window.setCoreBusy = function(busy) {
+      const hint = document.getElementById('coreBusyHint');
+      if (hint) hint.style.display = busy ? '' : 'none';
+      const select = document.getElementById('setCoreVersion');
+      if (select) select.disabled = !!busy;
+    };
+
+    window.showCoreError = function(message) {
+      const hint = document.getElementById('coreErrorHint');
+      if (hint) {
+        hint.textContent = message || 'Ошибка';
+        hint.style.display = '';
+      }
+    };
+
+    window.showRestartRequired = function() {
+      const block = document.getElementById('restartRequiredBlock');
+      if (block) block.style.display = '';
+    };
+
+    function applyCoreVersion(version) {
+      if (!version) return;
+      sendToPython({ action: "set_core_version", version: version });
+    }
+
+    function resetCoreVersion() {
+      sendToPython({ action: "reset_core_version" });
+    }
+
+    function updateGeofiles() {
+      sendToPython({ action: "update_geofiles" });
+    }
+
+    function restartApp() {
+      sendToPython({ action: "restart_app" });
+    }
+
+    (function bindCoreSelect() {
+      const select = document.getElementById('setCoreVersion');
+      if (!select) return;
+      select.addEventListener('change', () => applyCoreVersion(select.value));
+    })();
+
+    window.showCoreChoice = function(pending) {
+      if (!pending || !pending.current) return;
+      const text = document.getElementById('coreChoiceText');
+      if (text) {
+        text.textContent =
+          'Сейчас выбрана версия ядра ' + pending.current + ', она не входит в ' +
+          'поддерживаемый диапазон этой версии клиента. Новая рекомендуемая ' +
+          'версия: ' + pending.recommended + '. Обновить ядро?';
+      }
+      const keep = document.getElementById('coreChoiceKeep');
+      if (keep) keep.textContent = 'Оставить ' + pending.current;
+      const update = document.getElementById('coreChoiceUpdate');
+      if (update) update.textContent = 'Обновить до ' + pending.recommended;
+      const modal = document.getElementById('coreChoiceModal');
+      if (modal) modal.style.display = 'flex';
+    };
+
+    function resolveCoreChoice(choice) {
+      const modal = document.getElementById('coreChoiceModal');
+      if (modal) modal.style.display = 'none';
+      sendToPython({ action: "resolve_core_choice", choice: choice });
+    }
+
+    window.setRuntimeConfig = function(config) {
+      const panel = document.getElementById('runtimeConfigPanel');
+      const pre = document.getElementById('runtimeConfigPre');
+      if (pre) pre.textContent = JSON.stringify(config || {}, null, 2);
+      if (panel) panel.style.display = '';
+    };
+
+    function showRuntimeConfig() {
+      sendToPython({ action: "get_runtime_config" });
+    }
+
+    function copyRuntimeConfig() {
+      const pre = document.getElementById('runtimeConfigPre');
+      if (!pre) return;
+      const text = pre.textContent || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    }
+
+    window.appendXrayLog = function(result) {
+      const pre = document.getElementById('xrayLogPre');
+      if (!pre || !result) return;
+      const lines = result.lines || [];
+      pre.textContent = lines.join('\n') + (lines.length ? '\n' : '') + pre.textContent;
+      xrayLogOffset = result.start_offset || 0;
+      xrayLogSize = result.size || 0;
+    };
+
+    window.appendXrayLogTail = function(result) {
+      const pre = document.getElementById('xrayLogPre');
+      if (!pre || !result) return;
+      if (result.reset) {
+        pre.textContent = '';
+        xrayLogOffset = 0;
+      }
+      const lines = result.lines || [];
+      if (lines.length) {
+        pre.textContent += lines.join('\n') + '\n';
+        pre.scrollTop = pre.scrollHeight;
+      }
+      xrayLogSize = result.size || 0;
+    };
+
+    function loadMoreXrayLog() {
+      sendToPython({ action: "get_xray_log", before_bytes: xrayLogOffset, limit: 200 });
+    }
+
+    function toggleXrayLog() {
+      const panel = document.getElementById('xrayLogPanel');
+      if (!panel) return;
+      const opening = panel.style.display === 'none';
+      panel.style.display = opening ? '' : 'none';
+      if (opening) {
+        const pre = document.getElementById('xrayLogPre');
+        if (pre) pre.textContent = '';
+        xrayLogOffset = 0;
+        xrayLogSize = 0;
+        sendToPython({ action: "get_xray_log", before_bytes: 0, limit: 200 });
+        if (xrayLogTimer) clearInterval(xrayLogTimer);
+        xrayLogTimer = setInterval(() => {
+          sendToPython({ action: "get_xray_log_tail", since_size: xrayLogSize });
+        }, 2000);
+      } else if (xrayLogTimer) {
+        clearInterval(xrayLogTimer);
+        xrayLogTimer = null;
+      }
+    }
+
+    // ── Кастомные выпадающие списки ─────────────────────────────────
+    // Нативный <select> на Android выглядит чужим и не поддаётся стилизации.
+    // Прячем его и рисуем свой список; значение и событие change сохраняются,
+    // поэтому вся существующая логика (applySettingValue, sendSetting) работает.
+    (function initCustomSelects() {
+      const selects = Array.prototype.slice.call(document.querySelectorAll('select'));
+      if (!selects.length) return;
+
+      let openWrap = null;
+
+      function closeOpen() {
+        if (!openWrap) return;
+        openWrap.classList.remove('cs-open');
+        const list = openWrap.querySelector('.cs-list');
+        if (list) list.remove();
+        openWrap = null;
+      }
+
+      function buildList(select, wrap) {
+        const list = document.createElement('div');
+        list.className = 'cs-list';
+        const groups = select.querySelectorAll('optgroup');
+        const addOption = (opt, parent) => {
+          const item = document.createElement('div');
+          item.className = 'cs-option' + (opt.selected ? ' selected' : '');
+          item.textContent = opt.textContent;
+          item.addEventListener('click', function (e) {
+            e.stopPropagation();
+            select.value = opt.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            syncLabel(select, wrap);
+            closeOpen();
+          });
+          parent.appendChild(item);
+        };
+        if (groups.length) {
+          groups.forEach(g => {
+            const title = document.createElement('div');
+            title.className = 'cs-group';
+            title.textContent = g.label;
+            list.appendChild(title);
+            Array.prototype.forEach.call(g.children, o => addOption(o, list));
+          });
+        } else {
+          Array.prototype.forEach.call(select.options, o => addOption(o, list));
+        }
+        wrap.appendChild(list);
+      }
+
+      function syncLabel(select, wrap) {
+        const label = wrap.querySelector('.cs-label');
+        if (!label) return;
+        const opt = select.options[select.selectedIndex];
+        label.textContent = opt ? opt.textContent : '';
+        label.classList.toggle('cs-placeholder', !select.value);
+      }
+
+      selects.forEach(select => {
+        const wrap = document.createElement('div');
+        wrap.className = 'cs-wrap';
+        const label = document.createElement('span');
+        label.className = 'cs-label';
+        const arrow = document.createElement('span');
+        arrow.className = 'cs-arrow';
+        arrow.textContent = '▾';
+        wrap.appendChild(label);
+        wrap.appendChild(arrow);
+        select.parentNode.insertBefore(wrap, select.nextSibling);
+        select.classList.add('cs-native');
+
+        wrap.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (openWrap === wrap) { closeOpen(); return; }
+          closeOpen();
+          buildList(select, wrap);
+          wrap.classList.add('cs-open');
+          openWrap = wrap;
+        });
+
+        // Программные изменения (applySettingValue, setCoreInfo, setRoutingSet)
+        // присваивают .value — атрибуты и children при этом не меняются,
+        // поэтому MutationObserver их не видит. Перехватываем сеттер.
+        const proto = Object.getPrototypeOf(select);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) {
+          Object.defineProperty(select, 'value', {
+            configurable: true,
+            get() { return desc.get.call(this); },
+            set(v) {
+              desc.set.call(this, v);
+              syncLabel(select, wrap);
+            },
+          });
+        }
+
+        const observer = new MutationObserver(() => syncLabel(select, wrap));
+        observer.observe(select, { childList: true, subtree: true, attributes: true });
+        select.addEventListener('change', () => syncLabel(select, wrap));
+        syncLabel(select, wrap);
+      });
+
+      document.addEventListener('click', closeOpen);
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOpen(); });
+    })();
+
+    // ── Отладочный API для MCP-агента ───────────────────────────────
+    // Агент управляет интерфейсом через debug-сервер (Python) → evaluate_js.
+    // Подсветка «пальца» показывает пользователю, куда агент сейчас нажмёт.
+    (function installDebugApi() {
+      let highlightEl = null;
+      let highlightTimer = null;
+
+      function ensureHighlight() {
+        if (highlightEl) return highlightEl;
+        highlightEl = document.createElement('div');
+        highlightEl.id = 'obxodDebugHighlight';
+        highlightEl.style.cssText = [
+          'position:fixed', 'z-index:9999', 'pointer-events:none',
+          'border:3px solid #6c5ce7', 'border-radius:14px',
+          'box-shadow:0 0 0 4px rgba(108,92,231,0.25), 0 0 24px rgba(108,92,231,0.6)',
+          'transition:all 0.18s cubic-bezier(0.4,0,0.2,1)',
+          'opacity:0', 'left:0', 'top:0', 'width:0', 'height:0',
+        ].join(';');
+        document.body.appendChild(highlightEl);
+        return highlightEl;
+      }
+
+      function resolveTarget(target) {
+        if (!target) return null;
+        if (typeof target === 'string') {
+          return document.querySelector(target);
+        }
+        return target;
+      }
+
+      function highlight(target, durationMs) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const box = ensureHighlight();
+        box.style.left = (r.left - 4) + 'px';
+        box.style.top = (r.top - 4) + 'px';
+        box.style.width = (r.width + 8) + 'px';
+        box.style.height = (r.height + 8) + 'px';
+        box.style.opacity = '1';
+        if (highlightTimer) clearTimeout(highlightTimer);
+        const ms = Math.max(300, parseInt(durationMs, 10) || 1200);
+        highlightTimer = setTimeout(() => {
+          box.style.opacity = '0';
+        }, ms);
+        return true;
+      }
+
+      function clearHighlight() {
+        if (highlightTimer) clearTimeout(highlightTimer);
+        highlightTimer = null;
+        if (highlightEl) highlightEl.style.opacity = '0';
+      }
+
+      function click(target) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        highlight(el, 900);
+        el.click();
+        return true;
+      }
+
+      function setInput(target, value) {
+        const el = resolveTarget(target);
+        if (!el) return false;
+        highlight(el, 900);
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+
+      function text(target) {
+        const el = resolveTarget(target);
+        return el ? (el.textContent || '').trim() : null;
+      }
+
+      function state() {
+        const root = document.getElementById('settingsRoot');
+        const activeTab = document.querySelector('.settings-tab.active');
+        const activePage = document.querySelector('.settings-page.active');
+        const modals = Array.prototype.slice
+          .call(document.querySelectorAll('.modal-overlay'))
+          .filter(m => getComputedStyle(m).display !== 'none')
+          .map(m => m.id);
+        const statusDot = document.getElementById('xrayDot');
+        const statusText = document.getElementById('xrayText');
+        return {
+          settingsOpen: !!(root && root.classList.contains('open')),
+          settingsFull: !!(root && root.classList.contains('full')),
+          activeTab: activeTab ? activeTab.dataset.tab : null,
+          activePage: activePage ? activePage.dataset.page : null,
+          modals: modals,
+          status: statusDot ? statusDot.className : null,
+          statusText: statusText ? statusText.textContent : null,
+          busy: !!uiBusy,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      }
+
+      window.obxodDebug = {
+        state: state,
+        openSettings: openSettings,
+        closeSettings: closeSettings,
+        openFullSettings: openFullSettings,
+        closeFullSettings: closeFullSettings,
+        selectTab: selectSettingsTab,
+        highlight: highlight,
+        clearHighlight: clearHighlight,
+        click: click,
+        text: text,
+        setInput: setInput,
+      };
+    })();
   </script>
 </body>
 </html>

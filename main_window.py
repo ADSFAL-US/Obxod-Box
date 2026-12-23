@@ -5,26 +5,42 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import toga
 from toga.colors import rgb
 from toga.handlers import WeakrefCallable
 from toga.style import Pack
 
+import app_paths
+import android_back
+import android_shake
+import android_vpn
+import debug_server
+import iface_io
+import notification_design
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
-from network_watcher import NetworkEvent, NetworkState, NetworkWatcher
-from platform_info import get_platform, supports_system_tray
+from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
+from net_utils import is_admin, local_ipv4
+from platform_info import (
+    get_platform,
+    is_mobile,
+    supports_autostart,
+    supports_core_switch,
+    supports_system_tray,
+    supports_tun,
+)
 from platform_tray import TrayCallbacks, create_tray
 from version import __version__ as APP_VERSION
-from xray_manager import XrayManager
+from xray_manager import RUNTIME_CONFIG_DUMP, XrayManager
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +105,15 @@ _CUBE_ASSETS: tuple[tuple[str, str], ...] = (
     ("style", "cube/animations/connecting.css"),
     ("style", "cube/animations/network_down.css"),
     ("style", "onboarding.css"),
+    ("style", "star_prompt.css"),
+    ("style", "access_prompt.css"),
     ("script", "cube/cube.js"),
     ("script", "cube/animations/registry.js"),
     ("script", "cube/animations/connecting.js"),
     ("script", "cube/animations/network_down.js"),
     ("script", "onboarding.js"),
+    ("script", "star_prompt.js"),
+    ("script", "access_prompt.js"),
     ("script", "flags.js"),
 )
 
@@ -149,7 +169,7 @@ def _load_ui_html() -> str:
     if _UI_HTML_CACHE is not None:
         return _UI_HTML_CACHE
 
-    assets_dir = Path(__file__).resolve().parent / "assets"
+    assets_dir = app_paths.assets_dir()
     path = assets_dir / "main_ui.html"
     try:
         html = path.read_text(encoding="utf-8")
@@ -194,9 +214,19 @@ def _config_id(kind: str, raw) -> str:
 
 
 class MainWindow:
-    def __init__(self, app, on_ready=None):
+    def __init__(self, app, on_ready=None, start_hidden: bool = False,
+                 show_loading: bool = False):
         self.app = app
         self.on_ready = on_ready
+        self.start_hidden = start_hidden
+        # Android: единственное окно сначала показывает загрузочный экран,
+        # затем подменяет содержимое основным UI (второе окно невозможно).
+        # На мобильных первый кадр рисует нативный splash, поэтому
+        # загрузочный экран показываем только после ответа WebView.
+        self._mobile_splash_phase = bool(show_loading) and is_mobile()
+        self._loading_phase = bool(show_loading) and not is_mobile()
+        self._pending_main_ui = False
+        self._core_error: str | None = None
         self._ready_notified = False
         self._web_message_handler_installed = False
         self.config = app.config
@@ -204,12 +234,25 @@ class MainWindow:
         self._loaded_configs: list[dict] = []
         self._import_lock = asyncio.Lock()
         self._toggle_lock = asyncio.Lock()
+        # Единый лок для всех операций с VPN-сервисом и ядром на Android:
+        # тоггл, уведомления и сетевые события не должны гоняться.
+        self._vpn_lock = asyncio.Lock()
         self._ping_lock = asyncio.Lock()
         self._restart_lock = asyncio.Lock()
         self._diagnostics_lock = asyncio.Lock()
         self._ping_generation = 0
         self._diagnostics_generation = 0
         self._last_diagnostics: dict = {}
+        self._vpn_notify_task: asyncio.Task | None = None
+        self._settings_open = False
+        self._settings_tab = ""
+        self._debug_server: debug_server.DebugServer | None = None
+        self._debug_pending: dict[str, dict] = {}
+        self._debug_grants: list[dict] = []
+        self._debug_sessions: list[dict] = []
+        self._debug_session_pending: dict[str, dict] = {}
+        android_back.set_handler(self._handle_back)
+        self._shake_detector: android_shake.ShakeDetector | None = None
         self._diagnostics_pids: dict[int, str] = {}
 
         self._is_resizing: bool = False
@@ -237,10 +280,19 @@ class MainWindow:
         )
         self._want_xray_running = False
         self._network_ok = True
+        self._autoconnect_pending: bool = bool(
+            self.config.get("autoconnect_enabled", False)
+        )
+        self._subscription_task: asyncio.Task | None = None
+        self._hidden_bootstrap_task: asyncio.Task | None = None
+        self._background_tasks_started: bool = False
+        self._autostart_actual: bool | None = None
 
         self._setting_validators = {
             "xray_loglevel": lambda v: v in ("debug", "info", "warning", "error", "none"),
             "xray_log_rotate_minutes": lambda v: isinstance(v, int) and 1 <= v <= 1440,
+            "xray_log_enabled": lambda v: isinstance(v, bool),
+            "runtime_config_dump_enabled": lambda v: isinstance(v, bool),
             "network_watch_enabled": lambda v: isinstance(v, bool),
             "network_watch_interval": lambda v: isinstance(v, (int, float)) and 1 <= v <= 60,
             "network_auto_reconnect": lambda v: isinstance(v, bool),
@@ -274,6 +326,20 @@ class MainWindow:
                 and "/" not in v and "\\" not in v and ".." not in v
             ),
             "auto_update_enabled": lambda v: isinstance(v, bool),
+            "autostart_enabled": lambda v: isinstance(v, bool),
+            "autostart_background": lambda v: isinstance(v, bool),
+            "autoconnect_enabled": lambda v: isinstance(v, bool),
+            "subscription_auto_update_enabled": lambda v: isinstance(v, bool),
+            "ping_on_startup": lambda v: isinstance(v, bool),
+            "ping_after_subscription_update": lambda v: isinstance(v, bool),
+            "routing_enabled": lambda v: isinstance(v, bool),
+            "notification_design": lambda v: (
+                isinstance(v, str)
+                and 0 < len(v) <= 64
+                and "/" not in v and "\\" not in v and ".." not in v
+            ),
+            "debug_enabled": lambda v: isinstance(v, bool),
+            "debug_port": lambda v: isinstance(v, int) and 1024 <= v <= 65535,
         }
 
         window_size = (800, 600)
@@ -307,13 +373,35 @@ class MainWindow:
 
         self._install_size_guard()
         self.window.on_close = self._toga_on_close
+        try:
+            self.window.on_show = self._on_window_show
+            self.window.on_hide = self._on_window_hide
+        except Exception as exc:
+            logger.debug("window lifecycle handlers: %s", exc)
 
         self.webview = toga.WebView(
             style=Pack(flex=1),
             on_webview_load=self._on_webview_load,
             on_navigation_starting=self._on_navigation_starting,
         )
-        self.webview.set_content("about:blank", self._render_html())
+        if self._loading_phase:
+            from loading_window import build_loading_html
+
+            self.webview.set_content(
+                "about:blank", build_loading_html(app_paths.assets_dir())
+            )
+        elif self._mobile_splash_phase:
+            # Нативный splash уже на экране. Держим WebView пустым того же
+            # цвета, чтобы не было вспышки, пока страница просыпается.
+            self.webview.set_content(
+                "about:blank",
+                "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<style>html,body{margin:0;height:100%;background:#2d2d2d}</style>"
+                "</head><body></body></html>",
+            )
+        else:
+            self.webview.set_content("about:blank", self._render_html())
 
         main_box = toga.Box(
             children=[self.webview],
@@ -321,6 +409,1066 @@ class MainWindow:
         )
         self._apply_native_backcolor(main_box._impl.native)
         self.window.content = main_box
+        self._configure_mobile_webview()
+
+        if start_hidden:
+            # Скрытое окно может не прислать on_webview_load, а автоподключение
+            # и пинг при запуске должны отработать. Bootstrap идемпотентен:
+            # повторный вызов из on_webview_load ничего не сломает.
+            try:
+                self._hidden_bootstrap_task = asyncio.create_task(
+                    self._bootstrap_when_hidden()
+                )
+            except RuntimeError:
+                self._hidden_bootstrap_task = None
+
+    def _lock_mobile_orientation(self) -> None:
+        """Android: запрещаем автоповорот на телефонах.
+
+        При малой высоте и большой ширине верстка ломается, поэтому
+        фиксируем портрет. На планшетах (smallestScreenWidthDp >= 600)
+        поворот оставляем — там места хватает.
+        """
+        try:
+            from android.content.pm import ActivityInfo
+            from org.beeware.android import MainActivity
+
+            activity = MainActivity.singletonThis
+            if activity is None:
+                return
+            config = activity.getResources().getConfiguration()
+            if config.smallestScreenWidthDp >= 600:
+                logger.info("mobile orientation: планшет, поворот разрешён")
+                return
+            activity.setRequestedOrientation(
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            )
+            logger.info("mobile orientation: портрет зафиксирован")
+        except Exception as e:
+            logger.debug("mobile orientation lock: %s", e)
+
+    def _configure_mobile_webview(self) -> None:
+        """Android: отключаем жесты зума и растягиваем WebView на весь экран.
+
+        Toga включает pinch-zoom по умолчанию, а RelativeLayout контейнера
+        растёт под размер контента — из-за этого появляется прокрутка страницы.
+        """
+        if not is_mobile():
+            return
+        self._lock_mobile_orientation()
+        try:
+            impl = self.webview._impl
+            settings = getattr(impl, "settings", None)
+            if settings is not None:
+                settings.setBuiltInZoomControls(False)
+                settings.setDisplayZoomControls(False)
+                settings.setSupportZoom(False)
+                settings.setLoadWithOverviewMode(False)
+                settings.setUseWideViewPort(False)
+        except Exception as e:
+            logger.debug("mobile webview settings: %s", e)
+        try:
+            from android.view import ViewGroup
+
+            native = self.webview._impl.native
+            lp = native.getLayoutParams()
+            if lp is not None:
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                native.setLayoutParams(lp)
+            native.setOverScrollMode(2)  # OVER_SCROLL_NEVER
+            native.setVerticalScrollBarEnabled(False)
+            native.setHorizontalScrollBarEnabled(False)
+            # Тёмный фон WebView: иначе при недогруженной странице
+            # просвечивает белое полотно.
+            native.setBackgroundColor(0xFF2D2D2D)
+        except Exception as e:
+            logger.debug("mobile webview layout: %s", e)
+        # Контейнер окна растягивает RelativeLayout под размер контента
+        # (max(native, layout)) — из-за этого появляется прокрутка страницы.
+        try:
+            from android.view import ViewGroup
+
+            container = getattr(self.window._impl, "container", None)
+            native_content = getattr(container, "native_content", None)
+            if native_content is not None:
+                lp = native_content.getLayoutParams()
+                if lp is not None:
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    native_content.setLayoutParams(lp)
+        except Exception as e:
+            logger.debug("mobile container layout: %s", e)
+
+    async def _bootstrap_when_hidden(self) -> None:
+        await asyncio.sleep(3.0)
+        if self._ready_notified:
+            return
+        logger.info("Скрытый старт: WebView не загрузился — запускаю bootstrap")
+        try:
+            self._main_loop = asyncio.get_running_loop()
+            self.xray_manager.bind_loop(self._main_loop)
+        except RuntimeError:
+            pass
+        self._ready_notified = True
+        # Окно уже скрыто (window.hide() в __init__), но флаг трея не выставлен.
+        # Без него каждый JS-пуш дёргал бы WebView2 у невидимого окна.
+        self._ui_deferred(self._hide_to_tray)
+        self._start_background_tasks()
+
+    def _start_background_tasks(self) -> None:
+        """Bootstrap и поллер статуса — ровно один раз за запуск."""
+        if self._background_tasks_started:
+            return
+        self._background_tasks_started = True
+        asyncio.create_task(self._bootstrap())
+        asyncio.create_task(self._xray_status_poller())
+        self._start_debug_server()
+        asyncio.create_task(self._secure_window_loop())
+        if is_mobile():
+            self._start_shake_detector()
+
+    def _on_window_show(self, *args, **kwargs) -> None:
+        if is_mobile():
+            self._start_shake_detector()
+
+    def _on_window_hide(self, *args, **kwargs) -> None:
+        if is_mobile():
+            self._stop_shake_detector()
+
+    def _start_shake_detector(self) -> None:
+        if not is_mobile() or self._shake_detector is not None:
+            return
+        try:
+            detector = android_shake.ShakeDetector(self._on_shake)
+            if detector.start():
+                self._shake_detector = detector
+        except Exception as e:
+            logger.debug("shake detector start: %s", e)
+
+    def _stop_shake_detector(self) -> None:
+        detector = self._shake_detector
+        self._shake_detector = None
+        if detector is not None:
+            try:
+                detector.stop()
+            except Exception as e:
+                logger.debug("shake detector stop: %s", e)
+
+    def _on_shake(self) -> None:
+        self._schedule_js(
+            "window.obxodDismissWarning && window.obxodDismissWarning();"
+        )
+
+    async def _secure_window_loop(self) -> None:
+        """FLAG_SECURE только там, где это действительно нужно.
+
+        Защищаем от скриншотов/записи экрана:
+        - окно подтверждения доступа/сессии MCP (ввод кода);
+        - вкладку «Прокси» в настройках (там видны логин/пароль прокси).
+        В остальных местах защита не включается, чтобы приложение можно
+        было смотреть и транслировать.
+        """
+        from platform_info import is_mobile
+
+        if not is_mobile():
+            return
+        last: bool | None = None
+        try:
+            while True:
+                secure = (
+                    bool(self._debug_pending)
+                    or bool(self._debug_session_pending)
+                    or (self._settings_open and self._settings_tab == "proxy")
+                )
+                if secure != last:
+                    android_vpn.set_secure(secure)
+                    last = secure
+                await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            return
+
+    # ------------------------------------------------------------------
+    # Debug-сервер для MCP-агента
+    # ------------------------------------------------------------------
+    def _start_debug_server(self) -> None:
+        if not self.config.get("debug_enabled", True):
+            return
+        if self._debug_server is not None and self._debug_server.running:
+            return
+        port = int(self.config.get("debug_port", debug_server.DEFAULT_PORT))
+        self._debug_grants = [
+            dict(g) for g in (self.config.get("debug_grants") or [])
+            if isinstance(g, dict)
+        ]
+        self._debug_sessions = [
+            dict(s) for s in (self.config.get("debug_sessions") or [])
+            if isinstance(s, dict)
+        ]
+        handlers = debug_server.DebugHandlers(
+            status=self._debug_status,
+            stats=self._debug_stats,
+            logs=self._debug_logs,
+            eval_js=self._debug_eval_js,
+            dispatch=self._debug_dispatch,
+            update_setting=self._debug_update_setting,
+            log=self._debug_log,
+            request_access=self._debug_request_access,
+            validate_access=self._debug_validate_access,
+            list_grants=self._debug_list_grants,
+            revoke_grant=self._debug_revoke_grant,
+            session_request=self._debug_session_request,
+            session_wait=self._debug_session_wait,
+            files_list=self._debug_files_list,
+            files_read=self._debug_files_read,
+            files_write=self._debug_files_write,
+            files_delete=self._debug_files_delete,
+            routing_list=self._debug_routing_list,
+            routing_activate=self._debug_routing_activate,
+            routing_validate=self._debug_routing_validate,
+            routing_decide=self._debug_routing_decide,
+            runtime_config=self._debug_runtime_config,
+            geo_categories=self._debug_geo_categories,
+            settings=self._debug_settings,
+            action=self._debug_action,
+            probe=self._debug_probe,
+            refresh_ui=self._debug_refresh_ui,
+            notification_list=self._debug_notification_list,
+            notification_get=self._debug_notification_get,
+            notification_save=self._debug_notification_save,
+            notification_delete=self._debug_notification_delete,
+            notification_select=self._debug_notification_select,
+            notification_export=self._debug_notification_export,
+            notification_import=self._debug_notification_import,
+            notification_preview=self._debug_notification_preview,
+            notification_stats=self._debug_notification_stats,
+            iface_import=self._debug_iface_import,
+            iface_export=self._debug_iface_export,
+        )
+        server = debug_server.DebugServer(port, handlers)
+        if server.start():
+            self._debug_server = server
+            logger.info("Debug-сервер слушает 127.0.0.1:%d", port)
+        else:
+            logger.warning("Debug-сервер не запущен (порт %d занят?)", port)
+
+    def _stop_debug_server(self) -> None:
+        server = self._debug_server
+        self._debug_server = None
+        if server is not None:
+            server.stop()
+
+    def _debug_run_coro(self, coro, timeout: float = 10.0):
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("main loop недоступен")
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result(timeout=timeout)
+
+    def _debug_status(self) -> dict:
+        running = self.xray_manager.is_running
+        return {
+            "platform": get_platform().value,
+            "version": APP_VERSION,
+            "xray_status": self.xray_manager.status,
+            "xray_message": self.xray_manager.status_message,
+            "xray_running": bool(running),
+            "want_xray_running": bool(self._want_xray_running),
+            "network_ok": bool(self._network_ok),
+            "network": {
+                "iface": self._network_watcher.state.iface,
+                "is_up": self._network_watcher.state.is_up,
+            },
+            "mode": self.config.mode,
+            "active_provider": self.config.get("active_provider"),
+            "active_config_id": self.config.get("active_config_id"),
+            "settings_open": bool(self._settings_open),
+            "vpn": {
+                "alive": android_vpn.is_alive(),
+                "established": android_vpn.is_established(),
+                "tun_fd": android_vpn.tun_fd(),
+            } if is_mobile() else None,
+        }
+
+    def _debug_stats(self) -> dict:
+        up, down = self.xray_manager.query_traffic()
+        return {
+            "traffic": {"up": up, "down": down},
+            "diagnostics": self._last_diagnostics,
+            "network": {
+                "iface": self._network_watcher.state.iface,
+                "is_up": self._network_watcher.state.is_up,
+            },
+        }
+
+    def _debug_logs(self, source: str, lines: int) -> dict:
+        lines = max(1, min(2000, int(lines)))
+        if source == "xray":
+            path = self.xray_manager.log_file
+        elif source == "supervisor":
+            path = self.xray_manager.supervisor_log_file
+        else:
+            path = app_paths.logs_dir() / "app.log"
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as e:
+            return {"source": source, "lines": [], "error": str(e)}
+        tail = text.splitlines()[-lines:]
+        return {"source": source, "lines": tail, "size": len(text)}
+
+    def _debug_eval_js(self, js: str):
+        return self._debug_run_coro(self._eval_js(js), timeout=10.0)
+
+    def _debug_dispatch(self, msg: dict) -> None:
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("main loop недоступен")
+        loop.call_soon_threadsafe(self._dispatch_web_message, msg)
+
+    def _debug_update_setting(self, key: str, value) -> dict:
+        self._debug_run_coro(self._handle_update_setting(key, value), timeout=15.0)
+        self._debug_schedule_push_settings()
+        return {"ok": True, "key": key, "value": self.config.get(key)}
+
+    # ------------------------------------------------------------------
+    # Debug: файлы конфигурации
+    # ------------------------------------------------------------------
+    _FILES_MAX_BYTES = 512 * 1024
+
+    def _debug_resolve(self, rel: str) -> Path:
+        """Путь внутри config_dir; выход за его пределы запрещён."""
+        root = app_paths.config_dir().resolve()
+        rel = (rel or "").strip().replace("\\", "/").lstrip("/")
+        target = (root / rel).resolve() if rel else root
+        if target != root and root not in target.parents:
+            raise ValueError("path вне каталога конфигурации")
+        return target
+
+    def _debug_files_list(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.exists():
+            raise FileNotFoundError(f"нет такого пути: {rel}")
+        root = app_paths.config_dir().resolve()
+        entries = []
+        if target.is_dir():
+            for item in sorted(target.iterdir()):
+                try:
+                    stat = item.stat()
+                except OSError:
+                    continue
+                entries.append({
+                    "path": str(item.relative_to(root)).replace("\\", "/"),
+                    "name": item.name,
+                    "dir": item.is_dir(),
+                    "size": stat.st_size if item.is_file() else None,
+                    "mtime": int(stat.st_mtime),
+                })
+        else:
+            stat = target.stat()
+            entries.append({
+                "path": str(target.relative_to(root)).replace("\\", "/"),
+                "name": target.name,
+                "dir": False,
+                "size": stat.st_size,
+                "mtime": int(stat.st_mtime),
+            })
+        return {"ok": True, "path": rel, "entries": entries}
+
+    def _debug_files_read(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.is_file():
+            raise FileNotFoundError(f"нет такого файла: {rel}")
+        size = target.stat().st_size
+        if size > self._FILES_MAX_BYTES:
+            raise ValueError(f"файл больше {self._FILES_MAX_BYTES} байт")
+        text = target.read_text(encoding="utf-8", errors="replace")
+        return {"ok": True, "path": rel, "size": size, "content": text}
+
+    def _debug_files_write(self, rel: str, content: str) -> dict:
+        target = self._debug_resolve(rel)
+        if target == app_paths.config_dir().resolve():
+            raise ValueError("нельзя перезаписать каталог")
+        if target.suffix.lower() == ".json":
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"невалидный JSON: {e}") from e
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        logger.info("MCP: записан файл %s", target)
+        return {"ok": True, "path": rel, "size": target.stat().st_size}
+
+    def _debug_files_delete(self, rel: str) -> dict:
+        target = self._debug_resolve(rel)
+        if not target.is_file():
+            raise FileNotFoundError(f"нет такого файла: {rel}")
+        target.unlink()
+        logger.info("MCP: удалён файл %s", target)
+        return {"ok": True, "path": rel, "deleted": True}
+
+    # ------------------------------------------------------------------
+    # Debug: маршрутизация
+    # ------------------------------------------------------------------
+    def _debug_geo(self) -> dict:
+        import geo_index
+
+        return geo_index.categories(app_paths.geo_dir() / "geosite.dat")
+
+    def _debug_routing_list(self) -> dict:
+        import routing_store
+
+        routing_dir = app_paths.routing_dir()
+        geo = self._debug_geo()
+        sets = []
+        for item in self._list_routing_sets():
+            entry = dict(item)
+            try:
+                preset = routing_store.read_preset(routing_dir, item["name"])
+                check = routing_store.validate_preset(preset, geo)
+                entry["rules"] = check["rules"]
+                entry["valid"] = check["ok"]
+                entry["warnings"] = check["warnings"]
+                entry["errors"] = check["errors"]
+            except routing_store.PresetError as e:
+                entry["valid"] = False
+                entry["errors"] = [str(e)]
+            sets.append(entry)
+        return {
+            "ok": True,
+            "dir": str(routing_dir),
+            "active": self.config.get("routing_set"),
+            "enabled": bool(self.config.get("routing_enabled", True)),
+            "sets": sets,
+            "geo_categories": len(geo),
+        }
+
+    def _debug_routing_activate(self, name: str) -> dict:
+        import routing_store
+
+        routing_dir = app_paths.routing_dir()
+        preset = routing_store.read_preset(routing_dir, name)
+        check = routing_store.validate_preset(preset, self._debug_geo())
+        if not check["ok"]:
+            return {"ok": False, "error": "пресет невалиден", **check}
+
+        self.config.set("routing_set", name)
+        self.config.set("routing_enabled", True)
+        self.config.save()
+        logger.info("MCP: активирован пресет %r", name)
+
+        running = self.xray_manager.is_running
+        if running:
+            self._debug_run_coro(
+                self._restart_xray_after_routing_change(), timeout=60.0
+            )
+        self._debug_run_coro(self._push_routing_sets(), timeout=15.0)
+        return {
+            "ok": True,
+            "active": name,
+            "restarted": bool(running),
+            "warnings": check["warnings"],
+        }
+
+    def _debug_routing_validate(
+        self, name: str | None, preset: dict | None
+    ) -> dict:
+        import routing_store
+
+        if preset is None:
+            if not name:
+                raise ValueError("нужен name или preset")
+            preset = routing_store.read_preset(app_paths.routing_dir(), name)
+        result = routing_store.validate_preset(preset, self._debug_geo())
+        return {"ok": True, "name": name, **result}
+
+    def _debug_routing_decide(self, domain: str) -> dict:
+        import geo_index
+
+        runtime = self._runtime_config_payload()
+        rules = (runtime.get("routing") or {}).get("rules") or []
+        if not rules:
+            return {"ok": False, "error": "runtime-конфиг пуст (ядро не запущено?)"}
+        geo = self._debug_geo()
+        decision = geo_index.decide(domain, rules, geo)
+        return {"ok": True, "domain": domain, "rules_total": len(rules), **decision}
+
+    def _debug_runtime_config(self) -> dict:
+        return self._runtime_config_payload()
+
+    def _debug_geo_categories(self, source: str, limit: int, needle: str) -> dict:
+        import geo_index
+
+        if source not in ("geosite", "geoip"):
+            raise ValueError("file: geosite | geoip")
+        path = app_paths.geo_dir() / f"{source}.dat"
+        if source == "geoip":
+            return {
+                "ok": True,
+                "file": str(path),
+                "exists": path.exists(),
+                "size": path.stat().st_size if path.exists() else 0,
+                "categories": [],
+                "note": "разбор geoip не поддерживается",
+            }
+        geo = geo_index.categories(path)
+        needle = (needle or "").strip().upper()
+        names = sorted(geo)
+        if needle:
+            names = [n for n in names if needle in n]
+        limit = max(1, min(2000, int(limit)))
+        return {
+            "ok": True,
+            "file": str(path),
+            "exists": path.exists(),
+            "size": path.stat().st_size if path.exists() else 0,
+            "total": len(geo),
+            "matched": len(names),
+            "categories": [
+                {"name": n, "domains": len(geo[n])} for n in names[:limit]
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Debug: настройки, действия, диагностика
+    # ------------------------------------------------------------------
+    _SECRET_KEYS = ("proxy_password", "debug_grants", "debug_sessions")
+
+    def _debug_settings(self, include_secrets: bool = False) -> dict:
+        from config import DEFAULTS
+
+        out = {}
+        for key in DEFAULTS:
+            if not include_secrets and key in self._SECRET_KEYS:
+                continue
+            out[key] = self.config.get(key)
+        out["proxy_port"] = self.xray_manager.proxy_port
+        return out
+
+    def _debug_action(self, action: str, body: dict) -> dict:
+        running = self.xray_manager.is_running
+        if action == "connect":
+            if running:
+                return {"ok": True, "action": action, "changed": False,
+                        "xray_running": True}
+            self._debug_run_coro(
+                self._handle_toggle_connection(bool(body.get("force_insecure"))),
+                timeout=90.0,
+            )
+            return {"ok": True, "action": action, "changed": True,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "disconnect":
+            if not running:
+                return {"ok": True, "action": action, "changed": False,
+                        "xray_running": False}
+            self._debug_run_coro(self._handle_toggle_connection(True), timeout=90.0)
+            return {"ok": True, "action": action, "changed": True,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "restart_core":
+            record = self._get_active_record()
+            if record is None or record["kind"] != "xray":
+                return {"ok": False, "error": "нет активного xray-конфига"}
+            self._debug_run_coro(
+                self._restart_xray_after_routing_change(), timeout=90.0
+            )
+            return {"ok": True, "action": action,
+                    "xray_running": self.xray_manager.is_running}
+        if action == "update_geofiles":
+            self._debug_run_coro(self._handle_update_geofiles(), timeout=180.0)
+            return {"ok": True, "action": action}
+        if action == "ping_all":
+            self._debug_run_coro(self._handle_ping_all(), timeout=180.0)
+            return {"ok": True, "action": action}
+        # Остальные действия — те же, что шлёт UI: пробрасываем как web-сообщение.
+        self._debug_dispatch(body)
+        return {"ok": True, "action": action, "dispatched": True}
+
+    def _debug_probe(self, url: str, via: str = "tun") -> dict:
+        """HTTP-запрос с устройства: через туннель (локальный прокси) или напрямую."""
+        import time as _time
+        import urllib.error
+        import urllib.request
+
+        if via not in ("tun", "direct"):
+            raise ValueError("via: tun | direct")
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("url должен начинаться с http:// или https://")
+
+        handlers = []
+        if via == "tun":
+            port = self.xray_manager.proxy_port
+            if not self.xray_manager.is_running:
+                return {"ok": False, "error": "ядро не запущено — туннеля нет"}
+            proxy = f"http://127.0.0.1:{port}"
+            if self.config.get("proxy_auth_enabled", True):
+                user = self.config.get("proxy_username", "obxod")
+                password = self.config.get("proxy_password", "")
+                proxy = (
+                    f"http://{quote(user)}:"
+                    f"{quote(password)}@127.0.0.1:{port}"
+                )
+            handlers.append(urllib.request.ProxyHandler({
+                "http": proxy, "https": proxy,
+            }))
+        else:
+            handlers.append(urllib.request.ProxyHandler({}))
+
+        opener = urllib.request.build_opener(*handlers)
+        started = _time.monotonic()
+        try:
+            with opener.open(url, timeout=20) as resp:
+                body = resp.read(4096)
+                elapsed = int((_time.monotonic() - started) * 1000)
+                return {
+                    "ok": True,
+                    "via": via,
+                    "url": url,
+                    "status": resp.status,
+                    "elapsed_ms": elapsed,
+                    "body": body.decode("utf-8", "replace")[:512],
+                }
+        except urllib.error.HTTPError as e:
+            elapsed = int((_time.monotonic() - started) * 1000)
+            return {
+                "ok": True,
+                "via": via,
+                "url": url,
+                "status": e.code,
+                "elapsed_ms": elapsed,
+                "body": e.read(512).decode("utf-8", "replace"),
+            }
+        except Exception as e:
+            elapsed = int((_time.monotonic() - started) * 1000)
+            return {
+                "ok": False,
+                "via": via,
+                "url": url,
+                "elapsed_ms": elapsed,
+                "error": f"{type(e).__name__}: {e}",
+            }
+
+    def _debug_refresh_ui(self) -> dict:
+        self._debug_run_coro(self._push_settings(), timeout=20.0)
+        self._debug_run_coro(self._push_routing_sets(), timeout=20.0)
+        return {"ok": True, "refreshed": ["settings", "routing"]}
+
+    # ------------------------------------------------------------------
+    # Debug: дизайны уведомления
+    # ------------------------------------------------------------------
+    def _debug_notification_list(self) -> dict:
+        return {
+            "ok": True,
+            "dir": str(notification_design.designs_dir()),
+            "active": notification_design.active_name(self.config),
+            "icons": notification_design.ICONS,
+            "stats_catalog": notification_design.xray_stats.STATS_CATALOG,
+            "designs": notification_design.list_designs(),
+        }
+
+    def _debug_notification_get(self, name: str) -> dict:
+        design = notification_design.read_design(name)
+        return {
+            "ok": True,
+            "name": design["name"],
+            "design": design,
+            "preview": notification_design.sample_preview(design),
+        }
+
+    def _debug_notification_save(self, name: str, design: dict) -> dict:
+        saved = notification_design.save_design(name, design)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {
+            "ok": True,
+            "name": saved["name"],
+            "design": saved,
+            "preview": notification_design.sample_preview(saved),
+        }
+
+    def _debug_notification_delete(self, name: str) -> dict:
+        deleted = notification_design.delete_design(name)
+        if self.config.get("notification_design") == name:
+            self.config.set("notification_design", notification_design.DEFAULT_NAME)
+            self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "name": name, "deleted": bool(deleted)}
+
+    def _debug_notification_select(self, name: str) -> dict:
+        safe = notification_design.safe_name(name)
+        if not notification_design.design_path(safe).is_file():
+            raise FileNotFoundError(f"нет такого дизайна: {name}")
+        self.config.set("notification_design", safe)
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "active": safe}
+
+    def _debug_notification_export(self, name: str) -> dict:
+        design = notification_design.read_design(name)
+        return {"ok": True, "name": design["name"], "design": design}
+
+    def _debug_notification_import(self, design: dict) -> dict:
+        if not isinstance(design, dict):
+            raise ValueError("design должен быть объектом")
+        name = str(design.get("name") or "").strip()
+        if not name:
+            raise ValueError("в дизайне нет поля name")
+        saved = notification_design.save_design(name, design)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {
+            "ok": True,
+            "name": saved["name"],
+            "design": saved,
+            "preview": notification_design.sample_preview(saved),
+        }
+
+    def _debug_notification_preview(self, design: dict | None) -> dict:
+        return {
+            "ok": True,
+            "preview": notification_design.sample_preview(design),
+        }
+
+    def _debug_notification_stats(self, design: dict | None) -> dict:
+        enabled = notification_design.xray_stats.enabled_ids(
+            (design or {}).get("stats")
+        )
+        return {
+            "ok": True,
+            "enabled": enabled,
+            "values": self.xray_manager.query_stats(enabled),
+        }
+
+    def _debug_iface_import(self, content: str | None, path: str | None) -> dict:
+        if content is None:
+            if not path:
+                raise ValueError("нужен content или path")
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            raise ValueError("ожидается JSON-объект")
+        kind = str(data.get("type") or "").strip()
+        if kind != "notification":
+            raise ValueError("неизвестный тип конфига")
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise ValueError("в конфиге нет поля name")
+        saved = notification_design.save_design(name, data)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "type": kind, "name": saved["name"], "design": saved}
+
+    def _debug_iface_export(
+        self, kind: str, name: str, path: str | None
+    ) -> dict:
+        if str(kind or "") != "notification":
+            raise ValueError("неизвестный тип конфига")
+        design = notification_design.read_design(name)
+        payload = json.dumps(design, ensure_ascii=False, indent=2) + "\n"
+        if path:
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload, encoding="utf-8")
+            return {
+                "ok": True,
+                "type": kind,
+                "name": design["name"],
+                "path": str(target),
+                "size": target.stat().st_size,
+            }
+        return {
+            "ok": True,
+            "type": kind,
+            "name": design["name"],
+            "filename": f"notify-design-{design['name']}.json",
+            "content": payload,
+        }
+
+    def _debug_log(self, message: str) -> None:
+        logger.info("MCP: %s", message)
+
+    def _debug_request_access(self, name: str, ttl_minutes: int) -> dict:
+        import secrets
+        import time
+
+        request_id = secrets.token_hex(4)
+        nonce = secrets.token_hex(16)
+        event = threading.Event()
+        entry = {
+            "id": request_id,
+            "name": name,
+            "ttl_minutes": ttl_minutes,
+            "event": event,
+            "allow": False,
+            "nonce": nonce,
+            "created_at": time.time(),
+        }
+        self._debug_pending[request_id] = entry
+        payload = {
+            "id": request_id,
+            "name": name,
+            "ttl_minutes": ttl_minutes,
+            "nonce": nonce,
+        }
+        js = (
+            "window.obShowAccessPrompt && window.obShowAccessPrompt("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+        if not android_vpn.is_screen_interactive():
+            self._debug_pending.pop(request_id, None)
+            return {"ok": False, "error": "screen off"}
+        try:
+            self._debug_run_coro(self._eval_js(js), timeout=5.0)
+        except Exception as e:
+            logger.debug("access prompt push: %s", e)
+        # Ждём решения пользователя (до 2 минут).
+        if not event.wait(timeout=120.0):
+            self._debug_pending.pop(request_id, None)
+            return {"ok": False, "error": "timeout"}
+        self._debug_pending.pop(request_id, None)
+        if not entry.get("allow"):
+            return {"ok": False, "error": "denied"}
+        token = secrets.token_hex(5)
+        grant = {
+            "id": secrets.token_hex(4),
+            "name": name,
+            "token": token,
+            "created_at": int(time.time()),
+            "expires_at": int(time.time()) + ttl_minutes * 60,
+        }
+        self._debug_grants.append(grant)
+        self._save_debug_grants()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: доступ выдан %r на %d мин", name, ttl_minutes)
+        return {
+            "ok": True,
+            "token": token,
+            "name": name,
+            "expires_at": grant["expires_at"],
+            "ttl_minutes": ttl_minutes,
+        }
+
+    def _debug_handle_decision(self, msg: dict) -> None:
+        request_id = str(msg.get("id") or "")
+        entry = self._debug_pending.get(request_id)
+        if entry is None:
+            return
+        if str(msg.get("nonce") or "") != str(entry.get("nonce") or ""):
+            logger.warning("MCP: решение по доступу с неверным nonce отклонено")
+            return
+        entry["allow"] = bool(msg.get("allow"))
+        entry["event"].set()
+
+    def _debug_validate_access(self, token: str, name: str) -> bool:
+        import time
+
+        now = int(time.time())
+        for session in self._debug_sessions:
+            if session.get("token") == token and session.get("username") == name:
+                return True
+        for grant in self._debug_grants:
+            if grant.get("token") != token:
+                continue
+            if grant.get("name") != name:
+                continue
+            if int(grant.get("expires_at") or 0) <= now:
+                continue
+            return True
+        return False
+
+    def _debug_list_grants(self) -> list[dict]:
+        import time
+
+        now = int(time.time())
+        out = []
+        for grant in self._debug_grants:
+            out.append({
+                "id": grant.get("id"),
+                "name": grant.get("name"),
+                "created_at": grant.get("created_at"),
+                "expires_at": grant.get("expires_at"),
+                "expired": int(grant.get("expires_at") or 0) <= now,
+            })
+        return out
+
+    def _debug_revoke_grant(self, grant_id: str) -> bool:
+        before = len(self._debug_grants)
+        self._debug_grants = [
+            g for g in self._debug_grants if g.get("id") != grant_id
+        ]
+        if len(self._debug_grants) == before:
+            return False
+        self._save_debug_grants()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: доступ %s отозван", grant_id)
+        return True
+
+    def _debug_schedule_push_settings(self) -> None:
+        """Перерисовать список доступов в UI (безопасно из любого потока)."""
+        loop = self._main_loop
+        if loop is None or not loop.is_running():
+            return
+        try:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._push_settings())
+            )
+        except Exception as e:
+            logger.debug("debug push settings: %s", e)
+
+    def _save_debug_grants(self) -> None:
+        self.config.set("debug_grants", list(self._debug_grants))
+        self.config.save()
+
+    # ── долговременные сессии MCP ──────────────────────────────────────
+    def _debug_session_request(self, name: str) -> dict:
+        """Фаза 1: пользователь подтверждает, агенту выдаётся 6-значный код."""
+        import secrets
+        import time
+
+        self._debug_prune_session_pending()
+        request_id = secrets.token_hex(4)
+        nonce = secrets.token_hex(16)
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        decision = threading.Event()
+        code_event = threading.Event()
+        entry = {
+            "id": request_id,
+            "name": name,
+            "code": code,
+            "decision": decision,
+            "code_event": code_event,
+            "allow": False,
+            "nonce": nonce,
+            "created_at": time.time(),
+        }
+        self._debug_session_pending[request_id] = entry
+        payload = {"id": request_id, "name": name, "nonce": nonce}
+        js = (
+            "window.obShowSessionPrompt && window.obShowSessionPrompt("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+        if not android_vpn.is_screen_interactive():
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "screen off"}
+        try:
+            self._debug_run_coro(self._eval_js(js), timeout=5.0)
+        except Exception as e:
+            logger.debug("session prompt push: %s", e)
+        if not decision.wait(timeout=120.0):
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "timeout"}
+        if not entry.get("allow"):
+            self._debug_session_pending.pop(request_id, None)
+            return {"ok": False, "error": "denied"}
+        logger.info("MCP: запрошена долговременная сессия %r", name)
+        return {
+            "ok": True,
+            "code": code,
+            "name": name,
+            "instructions": (
+                "Попроси пользователя ввести код " + code + " в приложении "
+                "Obxod-BOX (окно «Долговременная сессия»). Затем вызови "
+                "GET /session/wait?name=" + name + "&code=" + code
+                + " — соединение будет ждать ввода кода."
+            ),
+        }
+
+    def _debug_prune_session_pending(self) -> None:
+        """Убирает запросы, по которым код так и не ввели (10 минут)."""
+        import time
+
+        now = time.time()
+        for request_id, entry in list(self._debug_session_pending.items()):
+            if now - float(entry.get("created_at") or 0) > 600:
+                self._debug_session_pending.pop(request_id, None)
+
+    def _debug_session_wait(self, name: str, code: str) -> dict:
+        """Фаза 2: long-poll до ввода кода пользователем."""
+        import secrets
+        import time
+
+        entry = None
+        for candidate in self._debug_session_pending.values():
+            if candidate.get("name") == name and candidate.get("code") == code:
+                entry = candidate
+                break
+        if entry is None:
+            return {"ok": False, "error": "unknown session request"}
+        if not entry["code_event"].wait(timeout=300.0):
+            return {"ok": False, "error": "timeout"}
+        self._debug_session_pending.pop(entry["id"], None)
+        token = secrets.token_urlsafe(32)
+        session = {
+            "username": name,
+            "token": token,
+            "created_at": int(time.time()),
+        }
+        self._debug_sessions.append(session)
+        self._save_debug_sessions()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: долговременная сессия %r создана", name)
+        return {
+            "ok": True,
+            "username": name,
+            "token": token,
+            "prompt": (
+                "Сохрани username и token: дальше передавай их в заголовках "
+                "X-Agent-Name и Authorization: Bearer <token>. "
+                "Токен бессрочный, пока пользователь не отзовёт сессию."
+            ),
+        }
+
+    def _debug_handle_session_decision(self, msg: dict) -> None:
+        request_id = str(msg.get("id") or "")
+        entry = self._debug_session_pending.get(request_id)
+        if entry is None:
+            return
+        if str(msg.get("nonce") or "") != str(entry.get("nonce") or ""):
+            logger.warning("MCP: решение по сессии с неверным nonce отклонено")
+            return
+        entry["allow"] = bool(msg.get("allow"))
+        entry["decision"].set()
+
+    def _debug_handle_session_code(self, msg: dict) -> None:
+        """Пользователь ввёл код — подтверждаем ожидающий запрос."""
+        code = str(msg.get("code") or "").strip()
+        if not code:
+            return
+        nonce = str(msg.get("nonce") or "")
+        for entry in list(self._debug_session_pending.values()):
+            if entry.get("code") == code and str(entry.get("nonce") or "") == nonce:
+                entry["allow"] = True
+                entry["code_event"].set()
+                return
+        logger.info("MCP: введён неизвестный код сессии")
+
+    def _debug_list_sessions(self) -> list[dict]:
+        return [
+            {
+                "username": s.get("username"),
+                "created_at": s.get("created_at"),
+            }
+            for s in self._debug_sessions
+        ]
+
+    def _debug_revoke_session(self, username: str) -> bool:
+        before = len(self._debug_sessions)
+        self._debug_sessions = [
+            s for s in self._debug_sessions if s.get("username") != username
+        ]
+        if len(self._debug_sessions) == before:
+            return False
+        self._save_debug_sessions()
+        self._debug_schedule_push_settings()
+        logger.info("MCP: сессия %r отозвана", username)
+        return True
+
+    def _save_debug_sessions(self) -> None:
+        self.config.set("debug_sessions", list(self._debug_sessions))
+        self.config.save()
 
     # ------------------------------------------------------------------
     # Трей
@@ -332,15 +1480,13 @@ class MainWindow:
             logger.info("System tray not supported on %s", get_platform().value)
             return
 
-        assets = Path(__file__).resolve().parent / "assets"
+        assets = app_paths.assets_dir()
+        # Трей: компактная иконка, а не полноразмерный логотип.
         icon_path = assets / "icon.ico"
         if not icon_path.exists():
-            # Linux/macOS: png логотип
-            for candidate in ("logo500x500.png", "icon.png", "logo.png"):
-                p = assets / candidate
-                if p.exists():
-                    icon_path = p
-                    break
+            icon_path = assets / "icon.png"
+        if not icon_path.exists():
+            icon_path = assets / "logo500x500.png"
         callbacks = TrayCallbacks(
             on_open=lambda: self._ui_deferred(self._restore_from_tray),
             on_exit=lambda: self._ui_deferred(self._exit_from_tray),
@@ -440,6 +1586,12 @@ class MainWindow:
                 logger.debug("tray dispose: %s", e)
 
     def _toga_on_close(self, window, **kwargs):
+        if is_mobile():
+            # На Android window.hide() — no-op, и флаг «скрыто в трей»
+            # заморозил бы все JS-пушы. Выходим по-настоящему.
+            self.prepare_for_exit()
+            self.app.exit()
+            return True
         if self._user_requested_exit:
             try:
                 self._dispose_tray()
@@ -466,6 +1618,8 @@ class MainWindow:
     def prepare_for_exit(self) -> None:
         """Вызвать перед реальным выходом (dispose tray, stop xray)."""
         self._user_requested_exit = True
+        self._stop_shake_detector()
+        self._stop_debug_server()
         self._dispose_tray()
         server = getattr(self.app, "_instance_server", None)
         if server is not None:
@@ -473,16 +1627,29 @@ class MainWindow:
                 server.stop()
             except Exception as e:
                 logger.debug("instance server stop: %s", e)
-        # stop() ходит в сокет supervisor'а до 4с — не держим UI.
-        # Супервизор сам убьёт xray, если не успеем.
-        try:
-            threading.Thread(
-                target=self.xray_manager.stop,
-                name="xray-stop-on-exit",
-                daemon=True,
-            ).start()
-        except Exception as e:
-            logger.debug("xray stop on exit: %s", e)
+        if is_mobile():
+            # На Android supervisor'а нет: если не остановить ядро и сервис
+            # синхронно, процесс умрёт раньше, чем daemon-поток дойдёт до
+            # stop(), и TUN останется без читателя.
+            try:
+                self.xray_manager.stop()
+            except Exception as e:
+                logger.debug("xray stop on exit (mobile): %s", e)
+            try:
+                android_vpn.stop_service()
+            except Exception as e:
+                logger.debug("vpn service stop on exit: %s", e)
+        else:
+            # stop() ходит в сокет supervisor'а до 4с — не держим UI.
+            # Супервизор сам убьёт xray, если не успеем.
+            try:
+                threading.Thread(
+                    target=self.xray_manager.stop,
+                    name="xray-stop-on-exit",
+                    daemon=True,
+                ).start()
+            except Exception as e:
+                logger.debug("xray stop on exit: %s", e)
         try:
             native = self.window._impl.native
             try:
@@ -1063,10 +2230,12 @@ class MainWindow:
         self._is_resizing = False
 
     def _render_html(self) -> str:
-        initial_mode = json.dumps(self.config.mode)
+        mode = self.config.mode
+        initial_mode = json.dumps(mode)
         return (
             _load_ui_html()
             .replace('"__INITIAL_MODE__"', initial_mode)
+            .replace("__IS_MOBILE__", "true" if is_mobile() else "false")
             .replace("__APP_VERSION__", APP_VERSION)
         )
 
@@ -1094,17 +2263,116 @@ class MainWindow:
 
         # Новая страница — мост снова рабочий
         self._js_bridge_reset()
+
+        if self._mobile_splash_phase:
+            # Нативный splash уже снят. На мобиле проверять при загрузке
+            # нечего — сразу показываем основной UI, а bootstrap (geo,
+            # ядро) догоняем в фоне.
+            self._mobile_splash_phase = False
+            asyncio.create_task(self._mobile_show_main_ui())
+            return
+
+        if self._loading_phase:
+            # Загрузочный экран: мост и bootstrap ещё не нужны.
+            self._loading_phase = False
+            asyncio.create_task(self._swap_to_main_ui())
+            return
+
+        if self._pending_main_ui:
+            # Основной UI загружен после загрузочного экрана: мост и bootstrap
+            # запускаются здесь, а не в _swap_to_main_ui, иначе поллер
+            # стартовал бы на загрузочной странице.
+            self._pending_main_ui = False
+            self._install_web_message_handler()
+            if not self._ready_notified:
+                self._ready_notified = True
+                self._schedule_install_tray()
+                self._start_background_tasks()
+                if self.on_ready:
+                    self.on_ready()
+            return
+
         self._install_web_message_handler()
 
         if not self._ready_notified:
             self._ready_notified = True
             self._schedule_install_tray()
-            asyncio.create_task(self._bootstrap())
-            asyncio.create_task(self._xray_status_poller())
+            self._start_background_tasks()
             if self.on_ready:
                 self.on_ready()
         else:
             asyncio.create_task(self._repush_state())
+
+    async def _mobile_show_main_ui(self) -> None:
+        """Android: сразу основной UI, без загрузочного экрана.
+
+        set_content нельзя вызывать из колбэка загрузки WebView — только
+        со следующего тика UI-потока.
+        """
+        await asyncio.sleep(0)
+        self._pending_main_ui = True
+        self._ui_deferred(
+            lambda: self.webview.set_content("about:blank", self._render_html())
+        )
+        await self._mobile_bootstrap()
+
+    async def _mobile_bootstrap(self) -> None:
+        """Android: подготовка ядра и geo-файлов без загрузочного экрана."""
+        try:
+            await asyncio.to_thread(self._seed_builtin_routing)
+            await asyncio.to_thread(self.xray_manager.ensure_geofiles)
+        except Exception as e:
+            logger.warning("geo-файлы не скачаны: %s", e)
+        try:
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+            self._core_error = None
+        except Exception as e:
+            self._core_error = str(e)
+            logger.info("Ядро недоступно: %s", e)
+        if self._core_error is None:
+            try:
+                await asyncio.to_thread(self.xray_manager.get_core_version)
+            except Exception as e:
+                logger.debug("get_core_version: %s", e)
+        await self._push_settings()
+
+    async def _swap_to_main_ui(self) -> None:
+        """Android: загрузочный экран → основной UI в том же окне."""
+        try:
+            await asyncio.to_thread(self._seed_builtin_routing)
+            await asyncio.to_thread(self.xray_manager.ensure_geofiles)
+        except Exception as e:
+            logger.warning("geo-файлы не скачаны: %s", e)
+        try:
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+            self._core_error = None
+        except Exception as e:
+            self._core_error = str(e)
+            logger.info("Ядро недоступно: %s", e)
+        if self._core_error is None:
+            # Встроенное ядро найдено — показываем его версию в настройках.
+            try:
+                await asyncio.to_thread(self.xray_manager.get_core_version)
+            except Exception as e:
+                logger.debug("get_core_version: %s", e)
+        # set_content из колбэка загрузки — реентерабельный вызов в WebView.
+        # Откладываем на следующий тик UI-потока (как в _handle_reload).
+        self._pending_main_ui = True
+        self._ui_deferred(
+            lambda: self.webview.set_content("about:blank", self._render_html())
+        )
+
+    def _seed_builtin_routing(self) -> None:
+        """Копирует встроенные пресеты в config_dir при первом запуске (Android)."""
+        seed_dir = app_paths.APP_DIR / "cfg" / "routing"
+        if not seed_dir.is_dir():
+            return
+        target_dir = app_paths.routing_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for seed in sorted(seed_dir.glob("*.json")):
+            target = target_dir / seed.name
+            if not target.exists():
+                shutil.copy2(seed, target)
 
     def _install_web_message_handler(self) -> None:
         if self._web_message_handler_installed:
@@ -1158,6 +2426,22 @@ class MainWindow:
             asyncio.create_task(
                 self._handle_update_setting(msg.get("key"), msg.get("value"))
             )
+        elif action == "notification_design_save":
+            asyncio.create_task(self._handle_notification_design_save(msg))
+        elif action == "notification_design_delete":
+            asyncio.create_task(
+                self._handle_notification_design_delete(msg.get("name"))
+            )
+        elif action == "notification_design_select":
+            asyncio.create_task(
+                self._handle_notification_design_select(msg.get("name"))
+            )
+        elif action == "iface_import":
+            asyncio.create_task(self._handle_iface_import())
+        elif action == "iface_export":
+            asyncio.create_task(
+                self._handle_iface_export(msg.get("type"), msg.get("name"))
+            )
         elif action == "ping_all":
             asyncio.create_task(self._handle_ping_all())
         elif action == "run_diagnostics":
@@ -1184,8 +2468,55 @@ class MainWindow:
             )
         elif action == "onboarding_finish":
             self._handle_onboarding_finish(msg.get("option"))
+        elif action == "star_prompt_dismiss":
+            self._handle_star_prompt_dismiss()
+        elif action == "set_core_version":
+            asyncio.create_task(self._handle_set_core_version(msg.get("version")))
+        elif action == "reset_core_version":
+            asyncio.create_task(self._handle_reset_core_version())
+        elif action == "resolve_core_choice":
+            asyncio.create_task(self._handle_resolve_core_choice(msg.get("choice")))
+        elif action == "update_geofiles":
+            asyncio.create_task(self._handle_update_geofiles())
+        elif action == "restart_app":
+            asyncio.create_task(self._handle_restart_app())
+        elif action == "settings_state":
+            self._settings_open = bool(msg.get("open"))
+            self._settings_tab = str(msg.get("tab") or "")
+        elif action == "debug_access_decision":
+            self._debug_handle_decision(msg)
+        elif action == "debug_revoke_grant":
+            self._debug_revoke_grant(str(msg.get("id") or ""))
+            asyncio.create_task(self._push_settings())
+        elif action == "debug_session_decision":
+            self._debug_handle_session_decision(msg)
+        elif action == "debug_session_code":
+            self._debug_handle_session_code(msg)
+        elif action == "debug_revoke_session":
+            self._debug_revoke_session(str(msg.get("username") or ""))
+            asyncio.create_task(self._push_settings())
+        elif action == "copy_text":
+            self._handle_copy_text(msg)
+        elif action == "back_exit":
+            self._finish_activity()
+        elif action == "haptic":
+            android_vpn.vibrate(int(msg.get("ms") or 12))
+        elif action == "get_runtime_config":
+            asyncio.create_task(self._handle_get_runtime_config())
+        elif action == "get_xray_log":
+            asyncio.create_task(self._handle_get_xray_log(msg))
+        elif action == "get_xray_log_tail":
+            asyncio.create_task(self._handle_get_xray_log_tail(msg))
         else:
             logger.debug("unknown web action: %r", action)
+
+    def _handle_copy_text(self, msg: dict) -> None:
+        """Копирование из WebView: на Android — через ClipboardManager."""
+        text = str(msg.get("text") or "")
+        if not text:
+            return
+        ok = android_vpn.copy_to_clipboard(text)
+        logger.info("copy_text: %s", "ok" if ok else "failed")
 
     def _on_web_message(self, sender, event) -> None:
         try:
@@ -1246,6 +2577,12 @@ class MainWindow:
                         "try{if(window.setSettings)window.setSettings("
                         + json.dumps(pending["settings"], ensure_ascii=True)
                         + ");}catch(e){console.error('setSettings',e);}"
+                    )
+                if "core_info" in pending:
+                    inject_parts.append(
+                        "try{if(window.setCoreInfo)window.setCoreInfo("
+                        + json.dumps(pending["core_info"], ensure_ascii=True)
+                        + ");}catch(e){console.error('setCoreInfo',e);}"
                     )
                 if "xray_status" in pending:
                     st = pending["xray_status"]
@@ -1338,6 +2675,13 @@ class MainWindow:
             await self._push_state(providers, active, self._loaded_configs, selected_index)
             await self._push_settings()
             await self._push_routing_sets()
+            pending = self.config.get("xray_version_pending_choice")
+            if isinstance(pending, dict) and pending.get("current"):
+                await self._push_js_safe(
+                    "window.showCoreChoice && window.showCoreChoice("
+                    + json.dumps(pending, ensure_ascii=False)
+                    + ");"
+                )
             status, msg = await asyncio.to_thread(
                 lambda: (self.xray_manager.status, self.xray_manager.status_message)
             )
@@ -1463,6 +2807,43 @@ class MainWindow:
         if self._is_hidden_to_tray:
             return
         await self._push_js_raw(js)
+
+    def onBackPressed(self) -> bool:
+        """Системная «назад» на Android: закрываем настройки, не приложение."""
+        if not is_mobile():
+            return False
+        try:
+            self._schedule_js(
+                "window.obxodHandleBack && window.obxodHandleBack();"
+            )
+        except Exception as e:
+            logger.debug("onBackPressed: %s", e)
+        return True
+
+    def _handle_back(self) -> bool:
+        """Синхронный ответ Java: «назад» обрабатываем сами.
+
+        Java ждёт ответа прямо в onBackInvoked, поэтому решение принимает
+        JS: он закрывает панель, а если закрывать нечего — присылает
+        back_exit, и только тогда активность завершается.
+        """
+        if not is_mobile():
+            return False
+        if not self._js_bridge_ok():
+            # Мост мёртв — закрываем активность, иначе «назад» не работает.
+            self._finish_activity()
+            return True
+        self._schedule_js("window.obxodHandleBack && window.obxodHandleBack();")
+        return True
+
+    def _finish_activity(self) -> None:
+        """Закрывает активность Android (аналог системного «назад»)."""
+        try:
+            from java import jclass  # type: ignore
+
+            jclass("org.beeware.android.MainActivity").singletonThis.finish()
+        except Exception as e:
+            logger.debug("finish_activity: %s", e)
 
     def _schedule_js(self, js: str) -> None:
         loop = self._main_loop
@@ -1821,8 +3202,21 @@ class MainWindow:
         url = url.strip()
         # Открываем только отчёты в нашем репозитории — не даём мосту
         # превратиться в универсальный «открой любую ссылку».
-        if not url.startswith("https://github.com/ADSFAL-US/Obxod-Box/"):
+        if not url.startswith("https://github.com/ADSFAL-US/Obxod-Box"):
             logger.warning("open_url: отклонён URL %r", url)
+            return
+        if is_mobile():
+            try:
+                from java import jclass  # type: ignore
+
+                context = jclass("org.beeware.android.MainActivity").singletonThis
+                intent = jclass("android.content.Intent")(
+                    jclass("android.content.Intent").ACTION_VIEW
+                )
+                intent.setData(jclass("android.net.Uri").parse(url))
+                context.startActivity(intent)
+            except Exception as e:
+                logger.warning("open_url failed: %s", e)
             return
         try:
             await asyncio.to_thread(webbrowser.open, url)
@@ -1856,10 +3250,48 @@ class MainWindow:
             self.xray_manager.set_loglevel(value)
         elif key == "xray_log_rotate_minutes":
             self.xray_manager.set_log_rotate_minutes(int(value))
+        elif key == "xray_log_enabled":
+            if not value:
+                self.xray_manager._remove_log_files()
+            else:
+                await self._show_notice(
+                    "Включён лог ядра: в нём остаются адреса соединений. "
+                    "Не оставляйте его включённым без необходимости."
+                )
+        elif key == "runtime_config_dump_enabled":
+            if not value:
+                try:
+                    (self.xray_manager.logs_dir / RUNTIME_CONFIG_DUMP).unlink(missing_ok=True)
+                except OSError as e:
+                    logger.debug("runtime dump remove: %s", e)
+            else:
+                await self._show_notice(
+                    "Включён дамп активного конфига: файл last-runtime-config.json "
+                    "будет лежать в логах. Не оставляйте его включённым без необходимости."
+                )
         elif key == "routing_set":
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
                 asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key == "routing_enabled":
+            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+            if running:
+                asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key == "notification_design":
+            await self._push_settings()
+            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+            if running:
+                asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key in ("autostart_enabled", "autostart_background"):
+            await self._sync_autostart()
+        elif key == "subscription_auto_update_enabled":
+            if value:
+                self._start_subscription_auto_update()
+            else:
+                await self._stop_subscription_auto_update()
+        elif key == "autoconnect_enabled":
+            # Включили галочку — даём автоподключению шанс на ближайшем UP.
+            self._autoconnect_pending = bool(value)
         elif key == "network_watch_interval":
             self._network_watcher.interval = float(value)
             logger.info("NetworkWatcher interval → %s c", value)
@@ -1875,11 +3307,22 @@ class MainWindow:
                     await self._push_xray_status(
                         "stopped", "Нажмите на куб для подключения"
                     )
+        elif key == "debug_enabled":
+            if value:
+                self._start_debug_server()
+            else:
+                self._stop_debug_server()
+        elif key == "debug_port":
+            self._stop_debug_server()
+            if self.config.get("debug_enabled", True):
+                self._start_debug_server()
 
     async def _push_settings(self) -> None:
         payload = {
             "xray_loglevel":                   self.config.get("xray_loglevel", "warning"),
             "xray_log_rotate_minutes":         self.config.get("xray_log_rotate_minutes", 10),
+            "xray_log_enabled":                bool(self.config.get("xray_log_enabled", False)),
+            "runtime_config_dump_enabled":     bool(self.config.get("runtime_config_dump_enabled", False)),
             "network_watch_enabled":           bool(self.config.get("network_watch_enabled", True)),
             "network_watch_interval":          self.config.get("network_watch_interval", 2),
             "network_auto_reconnect":          bool(self.config.get("network_auto_reconnect", True)),
@@ -1899,20 +3342,315 @@ class MainWindow:
             "proxy_listen":                    self.config.get("proxy_listen", "127.0.0.1"),
             "proxy_username":                  self.config.get("proxy_username", "obxod"),
             "proxy_password":                  self.config.get("proxy_password", ""),
+            "proxy_port":                      self.xray_manager.proxy_port,
             "routing_set":                     self.config.get("routing_set"),
+            "routing_enabled":                 bool(self.config.get("routing_enabled", True)),
+            "notification_design":             notification_design.active_name(self.config),
+            "notification_designs":            notification_design.list_designs(),
+            "notification_icons":              notification_design.ICONS,
+            "notification_stats_catalog":      notification_design.xray_stats.STATS_CATALOG,
             "auto_update_enabled":             bool(self.config.get("auto_update_enabled", True)),
+            "autostart_enabled":               bool(self.config.get("autostart_enabled", False)),
+            "autostart_actual":                self._autostart_actual,
+            "autostart_background":            bool(self.config.get("autostart_background", True)),
+            "autoconnect_enabled":             bool(self.config.get("autoconnect_enabled", False)),
+            "subscription_auto_update_enabled": bool(
+                self.config.get("subscription_auto_update_enabled", True)
+            ),
+            "ping_on_startup":                 bool(self.config.get("ping_on_startup", False)),
+            "ping_after_subscription_update":  bool(
+                self.config.get("ping_after_subscription_update", False)
+            ),
+            "autostart_supported":             supports_autostart(),
+            "core_switch_supported":           supports_core_switch(),
+            "tun_supported":                   supports_tun(),
+            "debug_enabled":                   bool(self.config.get("debug_enabled", True)),
+            "debug_port":                      int(self.config.get("debug_port", debug_server.DEFAULT_PORT)),
+            "debug_grants":                    self._debug_list_grants(),
+            "debug_sessions":                  self._debug_list_sessions(),
+            "debug_lan_ip":                    local_ipv4(),
         }
         if sys.platform == "win32":
             js = "window.setSettings(" + json.dumps(payload, ensure_ascii=True) + ");"
             await self._push_js_safe(js)
         else:
             self._queue_js_state("settings", payload)
+        await self._push_core_info()
+
+    # ------------------------------------------------------------------
+    # Автозапуск
+    # ------------------------------------------------------------------
+    async def _sync_autostart(self) -> None:
+        import autostart
+
+        if not self.config.get("autostart_enabled", False):
+            ok = await asyncio.to_thread(autostart.disable)
+            if not ok:
+                logger.warning("Не удалось снять автозапуск")
+            self._autostart_actual = False
+            await self._push_settings()
+            return
+        background = bool(self.config.get("autostart_background", True))
+        ok = await asyncio.to_thread(autostart.sync, background)
+        if not ok:
+            logger.warning("Не удалось включить автозапуск")
+            self.config.set("autostart_enabled", False)
+            self.config.save()
+        self._autostart_actual = await asyncio.to_thread(autostart.is_enabled)
+        await self._push_settings()
+
+    # ------------------------------------------------------------------
+    # Версия ядра
+    # ------------------------------------------------------------------
+    async def _push_core_info(self) -> None:
+        from net_utils import (
+            RECOMMENDED_XRAY_VERSION,
+            SUPPORTED_XRAY_VERSIONS,
+            XRAY_RELEASES,
+        )
+
+        if is_mobile():
+            installed = await asyncio.to_thread(self.xray_manager.get_core_version)
+            payload = {
+                "installed": installed,
+                "selected": installed,
+                "supported": [],
+                "recommended": RECOMMENDED_XRAY_VERSION,
+                "releases": [],
+                "explicit": False,
+                "core_switch_supported": False,
+            }
+            self._queue_js_state("core_info", payload)
+            return
+
+        installed = await asyncio.to_thread(self.xray_manager.get_core_version)
+        payload = {
+            "installed": installed,
+            "selected": self.config.get("xray_version") or RECOMMENDED_XRAY_VERSION,
+            "supported": list(SUPPORTED_XRAY_VERSIONS),
+            "recommended": RECOMMENDED_XRAY_VERSION,
+            "releases": [list(r) for r in XRAY_RELEASES],
+            "explicit": bool(self.config.get("xray_version_explicit", False)),
+            "core_switch_supported": supports_core_switch(),
+        }
+        if sys.platform == "win32":
+            await self._push_js_safe(
+                "window.setCoreInfo && window.setCoreInfo("
+                + json.dumps(payload, ensure_ascii=False)
+                + ");"
+            )
+        else:
+            self._queue_js_state("core_info", payload)
+
+    async def _handle_set_core_version(self, version) -> None:
+        from net_utils import XRAY_RELEASES
+
+        if not isinstance(version, str) or not version.strip():
+            logger.warning("set_core_version: плохая версия %r", version)
+            return
+        version = version.strip()
+        known = {v for v, _ in XRAY_RELEASES}
+        if version not in known:
+            logger.warning("set_core_version: неизвестная версия %r", version)
+            return
+
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(self.xray_manager.set_core_version, version)
+            # set_core_version останавливает Xray: иначе бинарь занят и
+            # подменить его нельзя. Сбрасываем намерение, чтобы сетевой
+            # watcher не поднял ядро со старым конфигом сам.
+            self._want_xray_running = False
+            self.config.set("xray_version_explicit", True)
+            self.config.save()
+            await self._push_core_info()
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Смена версии ядра упала: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_reset_core_version(self) -> None:
+        from net_utils import RECOMMENDED_XRAY_VERSION
+
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(
+                self.xray_manager.set_core_version, RECOMMENDED_XRAY_VERSION
+            )
+            self._want_xray_running = False
+            self.config.set("xray_version_explicit", False)
+            self.config.save()
+            await self._push_core_info()
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Возврат рекомендуемой версии упал: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_resolve_core_choice(self, choice) -> None:
+        from net_utils import RECOMMENDED_XRAY_VERSION
+
+        pending = self.config.get("xray_version_pending_choice")
+        if not isinstance(pending, dict):
+            logger.info("resolve_core_choice: отложенного выбора нет")
+            return
+        current = pending.get("current")
+        recommended = pending.get("recommended") or RECOMMENDED_XRAY_VERSION
+
+        if choice == "keep" and current:
+            version = str(current)
+            explicit = True
+        else:
+            version = str(recommended)
+            explicit = False
+
+        self.config.set("xray_version", version)
+        self.config.set("xray_version_explicit", explicit)
+        self.config.set("xray_version_pending_choice", None)
+        self.config.save()
+        logger.info("Отложенный выбор версии ядра: %s (explicit=%s)", version, explicit)
+
+        try:
+            # Подмена бинаря на Windows невозможна, пока он запущен.
+            if await asyncio.to_thread(lambda: self.xray_manager.is_running):
+                await asyncio.to_thread(self.xray_manager.stop)
+                self._want_xray_running = False
+            await asyncio.to_thread(self.xray_manager.ensure_xray_exe)
+        except Exception as e:
+            logger.error("Не удалось поставить выбранное ядро: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        await self._push_core_info()
+        await self._push_js_safe(
+            "window.showRestartRequired && window.showRestartRequired();"
+        )
+
+    async def _handle_update_geofiles(self) -> None:
+        await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(true);")
+        try:
+            await asyncio.to_thread(self.xray_manager.update_geofiles)
+            # update_geofiles останавливает Xray — снимаем намерение, чтобы
+            # watcher не поднял его со старыми geo-файлами.
+            self._want_xray_running = False
+            await self._push_js_safe(
+                "window.showRestartRequired && window.showRestartRequired();"
+            )
+        except Exception as e:
+            logger.error("Обновление geo-файлов упало: %s", e, exc_info=True)
+            await self._push_js_safe(
+                "window.showCoreError && window.showCoreError("
+                + json.dumps(str(e), ensure_ascii=False)
+                + ");"
+            )
+        finally:
+            await self._push_js_safe("window.setCoreBusy && window.setCoreBusy(false);")
+
+    async def _handle_restart_app(self) -> None:
+        import app_restart
+
+        logger.info("Перезапуск клиента по запросу из UI")
+        self.prepare_for_exit()
+        if is_mobile():
+            # os._exit(0) не даёт atexit/daemon-потокам доработать: на
+            # Android перезапуск процесса оставил бы TUN и ядро сиротами.
+            try:
+                await asyncio.to_thread(self.xray_manager.stop)
+            except Exception as e:
+                logger.debug("restart_app: stop core: %s", e)
+            try:
+                android_vpn.stop_service()
+            except Exception as e:
+                logger.debug("restart_app: stop service: %s", e)
+        await asyncio.to_thread(app_restart.restart_app, True)
+
+    # ------------------------------------------------------------------
+    # Лог и активный конфиг ядра
+    # ------------------------------------------------------------------
+    _LOG_CHUNK_BYTES = 64 * 1024
+
+    def _read_log_chunk(self, before_bytes: int, limit: int) -> dict:
+        from runtime_utils import read_log_chunk
+
+        return read_log_chunk(
+            self.xray_manager.log_file, before_bytes, limit, self._LOG_CHUNK_BYTES
+        )
+
+    def _read_log_tail(self, since_size: int) -> dict:
+        from runtime_utils import read_log_tail
+
+        return read_log_tail(self.xray_manager.log_file, since_size)
+
+    def _runtime_config_payload(self) -> dict:
+        runtime = self.xray_manager.runtime_config
+        if runtime:
+            return runtime
+        path = self.xray_manager.logs_dir / RUNTIME_CONFIG_DUMP
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.debug("runtime config dump: %s", e)
+            return {}
+
+    async def _handle_get_runtime_config(self) -> None:
+        payload = await asyncio.to_thread(self._runtime_config_payload)
+        await self._push_js_safe(
+            "window.setRuntimeConfig && window.setRuntimeConfig("
+            + json.dumps(payload, ensure_ascii=False)
+            + ");"
+        )
+
+    async def _handle_get_xray_log(self, msg: dict) -> None:
+        try:
+            before = int(msg.get("before_bytes") or 0)
+        except (TypeError, ValueError):
+            before = 0
+        try:
+            limit = int(msg.get("limit") or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        limit = max(1, min(500, limit))
+        result = await asyncio.to_thread(self._read_log_chunk, before, limit)
+        await self._push_js_safe(
+            "window.appendXrayLog && window.appendXrayLog("
+            + json.dumps(result, ensure_ascii=False)
+            + ");"
+        )
+
+    async def _handle_get_xray_log_tail(self, msg: dict) -> None:
+        try:
+            since = int(msg.get("since_size") or 0)
+        except (TypeError, ValueError):
+            since = 0
+        result = await asyncio.to_thread(self._read_log_tail, since)
+        await self._push_js_safe(
+            "window.appendXrayLogTail && window.appendXrayLogTail("
+            + json.dumps(result, ensure_ascii=False)
+            + ");"
+        )
 
     # ------------------------------------------------------------------
     # Пресеты маршрутизации
     # ------------------------------------------------------------------
     def _routing_dir(self) -> Path:
-        return Path(__file__).resolve().parent / "cfg" / "routing"
+        return app_paths.routing_dir()
 
     def _list_routing_sets(self) -> list[dict]:
         from net_utils import list_routing_sets
@@ -1938,6 +3676,109 @@ class MainWindow:
             await self._push_js_safe(js)
         else:
             self._queue_js_state("routing", data)
+
+    # ------------------------------------------------------------------
+    # Дизайны уведомления VPN
+    # ------------------------------------------------------------------
+    async def _handle_notification_design_save(self, msg: dict) -> None:
+        name = str(msg.get("name") or "").strip()
+        design = msg.get("design")
+        if not name or not isinstance(design, dict):
+            logger.warning("notification_design_save: нет name/design")
+            return
+        try:
+            saved = await asyncio.to_thread(
+                notification_design.save_design, name, design
+            )
+        except Exception as e:
+            logger.warning("notification_design_save: %s", e)
+            await self._push_js_safe(
+                "window.showNotice && window.showNotice("
+                + json.dumps(f"Не удалось сохранить дизайн: {e}", ensure_ascii=False)
+                + ");"
+            )
+            return
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_notification_design_delete(self, name) -> None:
+        try:
+            await asyncio.to_thread(notification_design.delete_design, str(name or ""))
+        except Exception as e:
+            logger.warning("notification_design_delete: %s", e)
+            return
+        if self.config.get("notification_design") == name:
+            self.config.set("notification_design", notification_design.DEFAULT_NAME)
+            self.config.save()
+        await self._push_settings()
+
+    async def _handle_notification_design_select(self, name) -> None:
+        safe = notification_design.safe_name(str(name or ""))
+        if not notification_design.design_path(safe).is_file():
+            logger.warning("notification_design_select: нет дизайна %r", safe)
+            return
+        self.config.set("notification_design", safe)
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_iface_import(self) -> None:
+        try:
+            content = await iface_io.pick_open_text(
+                self.app, self.window, title="Импорт конфига интерфейса"
+            )
+        except Exception as e:
+            logger.warning("iface_import: %s", e)
+            await self._show_notice(f"Не удалось открыть файл: {e}")
+            return
+        if content is None:
+            return
+        try:
+            data = json.loads(content)
+            if not isinstance(data, dict):
+                raise ValueError("ожидается JSON-объект")
+            kind = str(data.get("type") or "").strip()
+            if kind != "notification":
+                raise ValueError("неизвестный тип конфига")
+            name = str(data.get("name") or "").strip()
+            if not name:
+                raise ValueError("в конфиге нет поля name")
+            saved = await asyncio.to_thread(
+                notification_design.save_design, name, data
+            )
+        except Exception as e:
+            logger.warning("iface_import: %s", e)
+            await self._show_notice(f"Не удалось импортировать конфиг: {e}")
+            return
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_iface_export(self, kind, name) -> None:
+        if str(kind or "") != "notification":
+            logger.warning("iface_export: неизвестный тип %r", kind)
+            return
+        try:
+            design = await asyncio.to_thread(
+                notification_design.read_design, str(name or "")
+            )
+        except Exception as e:
+            logger.warning("iface_export: %s", e)
+            await self._show_notice(f"Не удалось прочитать дизайн: {e}")
+            return
+        payload = json.dumps(design, ensure_ascii=False, indent=2) + "\n"
+        filename = f"notify-design-{design['name']}.json"
+        try:
+            saved = await iface_io.pick_save_text(
+                self.app, self.window, filename, payload,
+                title="Экспорт конфига интерфейса",
+            )
+        except Exception as e:
+            logger.warning("iface_export: %s", e)
+            await self._show_notice(f"Не удалось сохранить файл: {e}")
+            return
+        if saved:
+            logger.info("iface_export: сохранён %s", filename)
 
     # ------------------------------------------------------------------
     # Пинг всех конфигов
@@ -2037,9 +3878,36 @@ class MainWindow:
             + " Изменить это можно в настройках → Прокси. Подключиться всё равно?"
         )
 
+    def _diagnostics_insecure_warning(self) -> str | None:
+        """Предупреждение, если включены логи ядра или дамп конфига."""
+        problems: list[str] = []
+        if bool(self.config.get("xray_log_enabled", False)):
+            problems.append(
+                "Ведётся лог ядра: в нём остаются адреса соединений."
+            )
+        if bool(self.config.get("runtime_config_dump_enabled", False)):
+            problems.append(
+                "Сохраняется дамп активного конфига (last-runtime-config.json)."
+            )
+        if not problems:
+            return None
+        return (
+            " ".join(problems)
+            + " Это может раскрывать ваши соединения. Отключить можно в "
+            "настройках → Ядро. Подключиться всё равно?"
+        )
+
     async def _show_proxy_warning(self, message: str) -> None:
         js = (
             "window.showProxyWarning && window.showProxyWarning("
+            + json.dumps(message, ensure_ascii=False)
+            + ");"
+        )
+        await self._push_js_safe(js)
+
+    async def _show_notice(self, message: str) -> None:
+        js = (
+            "window.showNotice && window.showNotice("
             + json.dumps(message, ensure_ascii=False)
             + ");"
         )
@@ -2074,13 +3942,24 @@ class MainWindow:
     async def _handle_toggle_connection(self, force_insecure: bool = False) -> None:
         if self._toggle_lock.locked():
             return
-        async with self._toggle_lock:
+        async with self._toggle_lock, self._vpn_lock:
             try:
+                if self._core_error:
+                    await self._push_xray_status("error", self._core_error)
+                    return
                 running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
                 if running:
                     logger.info("Toggle: останавливаю Xray")
                     self._want_xray_running = False
                     await asyncio.to_thread(self.xray_manager.stop)
+                    if is_mobile():
+                        # Полное отключение: гасим сервис и уведомление.
+                        # Пауза — отдельная кнопка в уведомлении, она сервис
+                        # оставляет живым.
+                        android_vpn.stop_service()
+                        self._stop_vpn_notifications()
+                    else:
+                        self._stop_vpn_notifications()
                     return
 
                 record = self._get_active_record()
@@ -2112,14 +3991,262 @@ class MainWindow:
                         logger.info("Toggle: показано предупреждение о конфиге")
                         await self._show_proxy_warning(config_warning)
                         return
+                    diag_warning = self._diagnostics_insecure_warning()
+                    if diag_warning:
+                        logger.info("Toggle: показано предупреждение о диагностике")
+                        await self._show_proxy_warning(diag_warning)
+                        return
 
                 logger.info("Toggle: запускаю Xray с конфигом id=%s", record["id"])
                 self._want_xray_running = True
+                if is_mobile() and self.config.mode in ("tun", "both"):
+                    if not await self._prepare_vpn():
+                        self._want_xray_running = False
+                        await self._push_xray_status(
+                            "error", "Нет разрешения на VPN — подключение отменено"
+                        )
+                        return
                 await asyncio.to_thread(self.xray_manager.start, record["raw"])
+                self._start_vpn_notifications()
+                # Порт прокси мог измениться (занят другим клиентом) —
+                # обновляем подсказку в настройках.
+                await self._push_settings()
+                await self._maybe_show_star_prompt()
 
             except Exception as e:
                 logger.error("Toggle error: %s", e, exc_info=True)
+                if is_mobile():
+                    # Сервис не убиваем: уведомление должно остаться, чтобы
+                    # юзер мог повторить попытку одним тапом.
+                    android_vpn.release_tun()
+                    android_vpn.set_state_text("")
                 await self._push_xray_status("error", str(e))
+            finally:
+                # Кнопки блокируются оптимистичным кликом — снимаем всегда,
+                # иначе UI остаётся в «Подключение...» навсегда.
+                await self._release_ui_busy()
+
+    async def _vpn_notification_loop(self) -> None:
+        """Обновляет уведомление VPN и обслуживает кнопки уведомления.
+
+        Кнопки «Пауза»/«Продолжить»/«Отключить» только выставляют отметку
+        времени в сервисе — ядро и TUN переключает эта петля, потому что
+        Java-сервис не умеет управлять процессом Xray.
+        """
+        handled_pause_at = 0
+        handled_resume_at = 0
+        handled_stop_at = 0
+        prev_up = prev_down = 0
+        prev_t = time.monotonic()
+        speed_up = speed_down = 0.0
+        while True:
+            try:
+                pause_at = android_vpn.pause_requested_at()
+                resume_at = android_vpn.resume_requested_at()
+                stop_at = android_vpn.stop_requested_at()
+                running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+
+                if stop_at and stop_at != handled_stop_at:
+                    # «Отключить» из уведомления: полное отключение — гасим
+                    # ядро, TUN и сервис (сервис уже остановлен Java-стороной).
+                    async with self._vpn_lock:
+                        handled_stop_at = stop_at
+                        handled_pause_at = 0
+                        handled_resume_at = 0
+                        self._want_xray_running = False
+                        if running:
+                            logger.info("VPN: отключение из уведомления")
+                            await asyncio.to_thread(self.xray_manager.stop)
+                            running = False
+                        android_vpn.release_tun()
+                        android_vpn.set_state_text("")
+                        await self._push_xray_status("stopped", "Отключено")
+                    prev_up = prev_down = 0
+                    speed_up = speed_down = 0.0
+                    return
+
+                if pause_at and pause_at != handled_pause_at:
+                    async with self._vpn_lock:
+                        handled_pause_at = pause_at
+                        handled_resume_at = 0
+                        if running:
+                            logger.info("VPN: пауза — останавливаю ядро и снимаю TUN")
+                            await asyncio.to_thread(self.xray_manager.stop)
+                            running = False
+                        # TUN без читателя копит пакеты и вешает соединения.
+                        android_vpn.release_tun()
+                        self.xray_manager.set_status_paused()
+                        await self._push_xray_status("paused", "Пауза")
+                    speed_up = speed_down = 0.0
+                elif resume_at and resume_at != handled_resume_at:
+                    async with self._vpn_lock:
+                        handled_resume_at = resume_at
+                        handled_pause_at = 0
+                        if not running and self._want_xray_running:
+                            record = self._get_active_record()
+                            if record is not None:
+                                logger.info("VPN: продолжаю — поднимаю TUN и ядро")
+                                android_vpn.set_state_text("Подключение...")
+                                if await self._prepare_vpn():
+                                    await asyncio.to_thread(
+                                        self.xray_manager.start, record["raw"]
+                                    )
+                                    running = True
+                                android_vpn.set_state_text("")
+                                prev_up = prev_down = 0
+                                prev_t = time.monotonic()
+
+                if not running and not self._want_xray_running:
+                    # Сервис жив и TUN только что создан кнопкой в
+                    # уведомлении — значит юзер хочет подключиться.
+                    if android_vpn.is_established():
+                        async with self._vpn_lock:
+                            record = self._get_active_record()
+                            if record is not None:
+                                logger.info("VPN: подключение из уведомления")
+                                self._want_xray_running = True
+                                android_vpn.set_state_text("Подключение...")
+                                try:
+                                    await asyncio.to_thread(
+                                        self.xray_manager.start, record["raw"]
+                                    )
+                                    running = True
+                                except Exception as e:
+                                    logger.error("VPN: старт из уведомления: %s", e)
+                                    android_vpn.release_tun()
+                                    await self._push_xray_status("error", str(e))
+                                android_vpn.set_state_text("")
+                                prev_up = prev_down = 0
+                                prev_t = time.monotonic()
+                    if not running and not self._want_xray_running:
+                        if not android_vpn.is_alive():
+                            # Сервис умер, а ядро могло остаться — снимаем
+                            # TUN и сообщаем об ошибке, а не выходим молча.
+                            logger.warning("VPN: сервис умер — снимаю TUN")
+                            android_vpn.release_tun()
+                            await self._push_xray_status(
+                                "error", "VPN-сервис остановлен системой"
+                            )
+                            return
+                        await asyncio.sleep(1.0)
+                        continue
+
+                record = self._get_active_record()
+                name = (record or {}).get("meta", {}).get("name") or "Obxod-BOX"
+                # statsquery — fork+exec бинарника; раз в 2 с достаточно,
+                # чтобы не подвешивать цикл уведомлений.
+                now = time.monotonic()
+                if now - prev_t >= 2.0:
+                    up, down = await asyncio.to_thread(self.xray_manager.query_traffic)
+                    dt = now - prev_t
+                    if dt > 0.2:
+                        # Счётчики ядра — накопительные за сессию. Скорость
+                        # считаем по дельте, иначе в уведомлении «объём» выдают
+                        # за «скорость».
+                        if up >= prev_up and down >= prev_down:
+                            speed_up = (up - prev_up) / dt
+                            speed_down = (down - prev_down) / dt
+                        else:
+                            speed_up = speed_down = 0.0
+                        prev_up, prev_down = up, down
+                        prev_t = now
+                    design = notification_design.active_design(self.config)
+                    state_text = (
+                        "Пауза" if await android_vpn.is_paused()
+                        else ("Подключено" if running else "Отключено")
+                    )
+                    enabled = notification_design.xray_stats.enabled_ids(
+                        design.get("stats")
+                    )
+                    extra_stats = await asyncio.to_thread(
+                        self.xray_manager.query_stats, enabled
+                    )
+                    extra = {
+                        "inbound_up": notification_design.format_bytes(
+                            extra_stats.get("inbound_up", up)
+                        ),
+                        "inbound_down": notification_design.format_bytes(
+                            extra_stats.get("inbound_down", down)
+                        ),
+                        "proxy_up": notification_design.format_bytes(
+                            extra_stats.get("proxy_up", 0)
+                        ),
+                        "proxy_down": notification_design.format_bytes(
+                            extra_stats.get("proxy_down", 0)
+                        ),
+                        "outbound_up": notification_design.format_bytes(
+                            extra_stats.get("outbound_up", 0)
+                        ),
+                        "outbound_down": notification_design.format_bytes(
+                            extra_stats.get("outbound_down", 0)
+                        ),
+                        "user_up": notification_design.format_bytes(
+                            extra_stats.get("user_up", 0)
+                        ),
+                        "user_down": notification_design.format_bytes(
+                            extra_stats.get("user_down", 0)
+                        ),
+                        "online_users": str(extra_stats.get("online_users", 0)),
+                        "system": str(extra_stats.get("system", 0)),
+                    }
+                    rendered = notification_design.render(
+                        design, name, state_text,
+                        int(speed_down), int(speed_up), down, up,
+                        extra=extra,
+                    )
+                    stats_mask = ",".join(enabled)
+                    android_vpn.update_notification(
+                        rendered["title"], up, down, int(speed_up), int(speed_down),
+                        content=rendered["content"],
+                        subtext=rendered["subtext"],
+                        body=rendered["body"],
+                        icon=rendered["icon"],
+                        show_pause=rendered["show_pause"],
+                        show_disconnect=rendered["show_disconnect"],
+                        stats=stats_mask,
+                    )
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logger.debug("vpn notification: %s", e)
+            await asyncio.sleep(1.0)
+
+    def _start_vpn_notifications(self) -> None:
+        if not is_mobile():
+            return
+        task = self._vpn_notify_task
+        if task is not None and not task.done():
+            return
+        try:
+            self._vpn_notify_task = asyncio.create_task(self._vpn_notification_loop())
+        except RuntimeError:
+            self._vpn_notify_task = None
+
+    def _stop_vpn_notifications(self) -> None:
+        task = self._vpn_notify_task
+        self._vpn_notify_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _prepare_vpn(self) -> bool:
+        """Готовит VpnService: разрешение системы + запуск сервиса с TUN.
+
+        Вызывается только под self._vpn_lock (тоггл, уведомления, сеть).
+        """
+        if not is_mobile():
+            return True
+        if not await android_vpn.ensure_prepared(self.app):
+            logger.warning("VPN: пользователь не дал разрешение")
+            return False
+        await android_vpn.ensure_notifications(self.app)
+        if not android_vpn.start_service():
+            return False
+        fd = await android_vpn.wait_for_fd()
+        if fd < 0:
+            logger.warning("VPN: сервис не создал TUN")
+            return False
+        logger.info("VPN: TUN готов (fd=%d)", fd)
+        return True
 
     def _get_active_record(self) -> dict | None:
         idx = self.config.get("active_config_id")
@@ -2129,6 +4256,39 @@ class MainWindow:
             if r["id"] == idx:
                 return r
         return None
+
+    async def _try_autoconnect(self) -> bool:
+        """Одноразовое автоподключение при первом появлении сети.
+
+        True — подключение инициировано (вызывающий не должен сразу
+        перезапускать Xray: он только что стартовал).
+        """
+        if not self._autoconnect_pending:
+            return False
+        self._autoconnect_pending = False
+
+        if self._want_xray_running:
+            return False
+        running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+        if running:
+            return False
+
+        record = self._get_active_record()
+        if record is None:
+            logger.info("Автоподключение: нет активного конфига")
+            return False
+
+        if self.config.mode in ("tun", "both") and not is_admin() and not is_mobile():
+            logger.warning("Автоподключение невозможно: TUN требует прав администратора")
+            self._notify_user(
+                "Автоподключение",
+                "TUN-режим требует прав администратора — подключитесь вручную",
+            )
+            return False
+
+        logger.info("Автоподключение: подключаюсь")
+        await self._handle_toggle_connection(force_insecure=True)
+        return True
 
     # ------------------------------------------------------------------
     # Сетевые события
@@ -2144,6 +4304,14 @@ class MainWindow:
 
         if event == NetworkEvent.DOWN:
             self._network_ok = False
+            if is_mobile():
+                # TUN не трогаем: интерфейс должен жить, иначе приложение
+                # останется без сети даже после её возврата. Ядро тоже не
+                # гасим — переподключим его на UP.
+                self.xray_manager.set_network_down()
+                android_vpn.set_state_text("Нет сети — ждём подключения...")
+                await self._push_xray_status("network_down", "Нет сети — ждём подключения...")
+                return
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
                 logger.info("Сеть пропала — останавливаю Xray")
@@ -2159,6 +4327,11 @@ class MainWindow:
 
         self._network_ok = True
 
+        if event == NetworkEvent.UP and await self._try_autoconnect():
+            # Xray только что стартовал по автоподключению — перезапуск
+            # ниже был бы лишним и оборвал бы соединение.
+            return
+
         if not self.config.get("network_auto_reconnect", True):
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if not running:
@@ -2171,10 +4344,7 @@ class MainWindow:
         if event == NetworkEvent.INTERFACE_CHANGED:
             if not self.config.get("network_restart_on_iface_change", True):
                 return
-            # Не рестартуем, если Xray только что стартовал (TUN поднимается)
-            # и «смена» — артефакт маршрута. Probe уже фильтрует tun, но
-            # debounce на всякий случай.
-            logger.info("Сменился физический интерфейс → %r — рестартую Xray", state.iface)
+            logger.info("Сменился физический интерфейс → %r", state.iface)
 
         if not self._want_xray_running:
             return
@@ -2182,6 +4352,27 @@ class MainWindow:
         record = self._get_active_record()
         if record is None or record["kind"] != "xray":
             logger.warning("Network up, но нет валидного конфига для перезапуска")
+            return
+
+        if is_mobile():
+            # На Android перезапускаем только ядро: TUN-интерфейс остаётся
+            # живым, поэтому приложения не теряют сеть на время реконнекта.
+            try:
+                async with self._restart_lock, self._vpn_lock:
+                    logger.info("Сеть изменилась — переоткрываю соединение ядра")
+                    android_vpn.set_state_text("Переподключение...")
+                    await self._push_xray_status("starting", "Переподключение...")
+                    await asyncio.to_thread(self.xray_manager.stop)
+                    await asyncio.sleep(0.2)
+                    await asyncio.to_thread(self.xray_manager.start, record["raw"])
+                    android_vpn.set_state_text("")
+                    await self._push_xray_status(
+                        self.xray_manager.status, self.xray_manager.status_message
+                    )
+            except Exception as e:
+                logger.error("Переподключение ядра упало: %s", e, exc_info=True)
+                android_vpn.set_state_text("")
+                await self._push_xray_status("error", str(e))
             return
 
         try:
@@ -2195,7 +4386,7 @@ class MainWindow:
     # Провайдеры
     # ------------------------------------------------------------------
     def _providers_dir(self) -> Path:
-        return Path(__file__).resolve().parent / "cfg" / "providers"
+        return app_paths.providers_dir()
 
     def _list_providers(self) -> list[dict]:
         d = self._providers_dir()
@@ -2323,6 +4514,21 @@ class MainWindow:
                 asyncio.to_thread(self.xray_manager.ensure_geofiles)
             )
 
+            # Отложенный выбор версии ядра (заполнил установщик в silent-режиме)
+            # разрешаем ДО prune_core_cache, иначе можно снести версию,
+            # которую пользователь только что выбрал «оставить».
+            pending = self.config.get("xray_version_pending_choice")
+            if isinstance(pending, dict) and pending.get("current"):
+                await self._push_js_safe(
+                    "window.showCoreChoice && window.showCoreChoice("
+                    + json.dumps(pending, ensure_ascii=False)
+                    + ");"
+                )
+
+            asyncio.create_task(
+                asyncio.to_thread(self.xray_manager.prune_core_cache)
+            )
+
             providers = await asyncio.to_thread(self._list_providers)
             active = self.config.get("active_provider")
             if not active or not any(p["name"] == active for p in providers):
@@ -2348,6 +4554,23 @@ class MainWindow:
             self._loaded_configs = records
             await self._push_state(providers, active, records, selected_index)
 
+            # Клиент мог быть выгружен из памяти, а VPN-сервис с ядром —
+            # остаться. Подхватываем его, чтобы UI показал реальный статус.
+            if is_mobile():
+                running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+                if running:
+                    self._want_xray_running = True
+                    self._start_vpn_notifications()
+                    await self._push_xray_status(
+                        self.xray_manager.status, self.xray_manager.status_message
+                    )
+                elif android_vpn.is_established():
+                    # TUN есть, а читателя нет: интерфейс «висит» и морозит
+                    # все соединения. Снимаем его, сервис оставляем живым.
+                    logger.info("TUN без ядра после перезапуска — снимаю интерфейс")
+                    android_vpn.release_tun()
+                    android_vpn.set_state_text("")
+
             self.xray_manager.set_loglevel(self.config.get("xray_loglevel", "warning"))
             self.xray_manager.set_log_rotate_minutes(
                 int(self.config.get("xray_log_rotate_minutes", 10))
@@ -2362,6 +4585,31 @@ class MainWindow:
                     "NetworkWatcher запущен (interval=%ss)",
                     self._network_watcher.interval,
                 )
+
+            # NetworkWatcher не шлёт UP для уже поднятой сети — начальное
+            # состояние просто запоминается. Поэтому проверяем сами.
+            if self._autoconnect_pending:
+                state = await asyncio.to_thread(_probe_network)
+                if state.is_up:
+                    asyncio.create_task(self._try_autoconnect())
+
+            if self.config.get("ping_on_startup", False) and self._loaded_configs:
+                asyncio.create_task(self._handle_ping_all())
+
+            if self.config.get("subscription_auto_update_enabled", True):
+                self._start_subscription_auto_update()
+
+            # Галочка автозапуска не должна врать, если задачу убрали извне.
+            if supports_autostart():
+                import autostart
+
+                self._autostart_actual = await asyncio.to_thread(autostart.is_enabled)
+                if self._autostart_actual != bool(
+                    self.config.get("autostart_enabled", False)
+                ):
+                    self.config.set("autostart_enabled", self._autostart_actual)
+                    self.config.save()
+                    await self._push_settings()
 
             logger.info(
                 "Bootstrap: провайдер=%r, конфигов=%d, выбран=%d, routing=%r",
@@ -2590,6 +4838,25 @@ class MainWindow:
         self.config.save()
 
     # ------------------------------------------------------------------
+    # Просьба поставить звезду на GitHub
+    # ------------------------------------------------------------------
+    async def _maybe_show_star_prompt(self) -> None:
+        """Показывает просьбу о звезде один раз — при первом подключении."""
+        if self.config.get("star_prompt_dismissed", False):
+            return
+        if not self.config.get("onboarding_completed", False):
+            # Во время онбординга не мешаем: покажем при следующем подключении.
+            return
+        logger.info("Star prompt: показываем")
+        await self._push_js_safe("window.obShowStarPrompt && window.obShowStarPrompt();")
+
+    def _handle_star_prompt_dismiss(self) -> None:
+        """«Не сейчас» — больше не показываем."""
+        logger.info("Star prompt: отклонён пользователем")
+        self.config.set("star_prompt_dismissed", True)
+        self.config.save()
+
+    # ------------------------------------------------------------------
     # Обновление подписки
     # ------------------------------------------------------------------
     async def _handle_update_subscription(self) -> None:
@@ -2599,6 +4866,103 @@ class MainWindow:
         async with self._import_lock:
             await self._update_subscription_locked()
 
+    async def _refresh_provider(self, provider_name: str) -> list[dict]:
+        """Скачивает и перезаписывает файл провайдера. Возвращает records."""
+        provider_file = self._providers_dir() / f"{provider_name}.json"
+        if not provider_file.exists():
+            raise ValueError("Файл провайдера не найден")
+
+        try:
+            data = json.loads(provider_file.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.error("Не читается %s: %s", provider_file, e)
+            raise ValueError(str(e)) from e
+
+        url = data.get("url")
+        if not url:
+            raise ValueError("Для этого провайдера не сохранён URL подписки")
+
+        content, _headers = await self._fetch_subscription_raw(url)
+        decoded = self._decode_subscription_content(content)
+        if decoded is None:
+            raise ValueError("Не удалось декодировать тело подписки.")
+
+        xray_configs = self._parse_xray_configs(decoded)
+        share_links: list[str] = []
+        if not xray_configs:
+            share_links = self._parse_share_links(decoded)
+        if not xray_configs and not share_links:
+            raise ValueError("В подписке не найдено конфигов.")
+
+        records: list[dict] = []
+        if xray_configs:
+            for i, cfg in enumerate(xray_configs):
+                records.append({
+                    "id": _config_id("xray", cfg),
+                    "kind": "xray",
+                    "raw": cfg,
+                    "meta": self._extract_metadata_from_xray(cfg, i),
+                })
+        else:
+            for i, link in enumerate(share_links):
+                records.append({
+                    "id": _config_id("link", link),
+                    "kind": "link",
+                    "raw": link,
+                    "meta": self._extract_metadata_from_link(link, i),
+                })
+
+        data_to_save = {
+            "name": provider_name,
+            "url": url,
+            "updated_at": time.time(),
+            "configs": records,
+        }
+        provider_file.write_text(
+            json.dumps(data_to_save, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        logger.info("Провайдер %r обновлён: %d конфигов", provider_name, len(records))
+        return records
+
+    async def _apply_refreshed_provider(
+        self, provider_name: str, records: list[dict]
+    ) -> None:
+        """Применяет обновлённые records активного провайдера (5.2)."""
+        prev_id = self.config.get("active_config_id")
+        from runtime_utils import select_active_index
+
+        selected = select_active_index(records, prev_id)
+
+        new_id = records[selected]["id"] if selected >= 0 else None
+        self.config.set("active_config_id", new_id)
+        self.config.save()
+
+        self._loaded_configs = records
+        self._ping_generation += 1
+
+        providers = await asyncio.to_thread(self._list_providers)
+        await self._push_state(providers, provider_name, records, selected)
+
+        running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+        if running and selected >= 0 and new_id != prev_id:
+            record = records[selected]
+            if record["kind"] == "xray":
+                try:
+                    async with self._restart_lock:
+                        logger.info("Перезапуск Xray после обновления подписки")
+                        await self.xray_manager.restart(record["raw"])
+                except Exception as e:
+                    logger.error(
+                        "Перезапуск после обновления подписки упал: %s",
+                        e, exc_info=True,
+                    )
+            else:
+                logger.info("Обновление подписки: выбран link-конфиг, Xray не трогаю")
+
+        if self.config.get("ping_after_subscription_update", False) and records:
+            asyncio.create_task(self._handle_ping_all())
+
     async def _update_subscription_locked(self) -> None:
         provider_name = self.config.get("active_provider")
         if not provider_name:
@@ -2607,93 +4971,10 @@ class MainWindow:
             )
             return
 
-        provider_file = self._providers_dir() / f"{provider_name}.json"
-        if not provider_file.exists():
-            await self._push_js_safe(
-                "window.showImportError('Файл провайдера не найден');"
-            )
-            return
-
-        try:
-            data = json.loads(provider_file.read_text(encoding="utf-8"))
-        except Exception as e:
-            logger.error("Не читается %s: %s", provider_file, e)
-            await self._push_js_safe(
-                "window.showImportError("
-                + json.dumps(str(e), ensure_ascii=False)
-                + ");"
-            )
-            return
-
-        url = data.get("url")
-        if not url:
-            await self._push_js_safe(
-                "window.showImportError('Для этого провайдера не сохранён URL подписки');"
-            )
-            return
-
         await self._push_js_safe("window.setRefreshBusy(true);")
         try:
-            content, _headers = await self._fetch_subscription_raw(url)
-            decoded = self._decode_subscription_content(content)
-            if decoded is None:
-                raise ValueError("Не удалось декодировать тело подписки.")
-
-            xray_configs = self._parse_xray_configs(decoded)
-            share_links: list[str] = []
-            if not xray_configs:
-                share_links = self._parse_share_links(decoded)
-            if not xray_configs and not share_links:
-                raise ValueError("В подписке не найдено конфигов.")
-
-            records: list[dict] = []
-            if xray_configs:
-                for i, cfg in enumerate(xray_configs):
-                    records.append({
-                        "id": _config_id("xray", cfg),
-                        "kind": "xray",
-                        "raw": cfg,
-                        "meta": self._extract_metadata_from_xray(cfg, i),
-                    })
-            else:
-                for i, link in enumerate(share_links):
-                    records.append({
-                        "id": _config_id("link", link),
-                        "kind": "link",
-                        "raw": link,
-                        "meta": self._extract_metadata_from_link(link, i),
-                    })
-
-            data_to_save = {
-                "name": provider_name,
-                "url": url,
-                "updated_at": time.time(),
-                "configs": records,
-            }
-            provider_file.write_text(
-                json.dumps(data_to_save, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-
-            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
-            if running:
-                logger.info("Обновление подписки: останавливаю Xray")
-                await asyncio.to_thread(self.xray_manager.stop)
-                self._want_xray_running = False
-
-            self._ping_generation += 1
-            self._loaded_configs = records
-            # ID активного конфига сбрасываем — он мог исчезнуть.
-            self.config.set("active_config_id", None)
-            self.config.save()
-
-            providers = await asyncio.to_thread(self._list_providers)
-            await self._push_state(providers, provider_name, records, -1)
-            logger.info(
-                "Подписка %r обновлена: %d конфигов",
-                provider_name, len(records),
-            )
-
+            records = await self._refresh_provider(provider_name)
+            await self._apply_refreshed_provider(provider_name, records)
         except Exception as e:
             logger.error("Ошибка обновления подписки: %s", e, exc_info=True)
             await self._push_js_safe(
@@ -2703,6 +4984,68 @@ class MainWindow:
             )
         finally:
             await self._push_js_safe("window.setRefreshBusy(false);")
+
+    # ------------------------------------------------------------------
+    # Автообновление подписок
+    # ------------------------------------------------------------------
+    SUBSCRIPTION_UPDATE_INTERVAL = 3600.0
+    SUBSCRIPTION_UPDATE_FIRST_DELAY = 60.0
+
+    def _start_subscription_auto_update(self) -> None:
+        if self._subscription_task is not None and not self._subscription_task.done():
+            return
+        try:
+            self._subscription_task = asyncio.create_task(
+                self._subscription_auto_update_loop()
+            )
+            logger.info("Автообновление подписок запущено")
+        except RuntimeError:
+            self._subscription_task = None
+
+    async def _stop_subscription_auto_update(self) -> None:
+        task = self._subscription_task
+        self._subscription_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Автообновление подписок остановлено")
+
+    async def _subscription_auto_update_loop(self) -> None:
+        try:
+            await asyncio.sleep(self.SUBSCRIPTION_UPDATE_FIRST_DELAY)
+            while True:
+                await self._subscription_auto_update_once()
+                await asyncio.sleep(self.SUBSCRIPTION_UPDATE_INTERVAL)
+        except asyncio.CancelledError:
+            return
+
+    async def _subscription_auto_update_once(self) -> None:
+        if self._import_lock.locked():
+            logger.info("Автообновление подписок: импорт уже идёт — пропуск")
+            return
+        async with self._import_lock:
+            providers = await asyncio.to_thread(self._list_providers)
+            active = self.config.get("active_provider")
+            for provider in providers:
+                name = provider["name"]
+                try:
+                    records = await self._refresh_provider(name)
+                except Exception as e:
+                    logger.warning(
+                        "Автообновление подписки %r не удалось: %s", name, e
+                    )
+                    continue
+                if name == active:
+                    try:
+                        await self._apply_refreshed_provider(name, records)
+                    except Exception as e:
+                        logger.error(
+                            "Применение обновлённой подписки %r упало: %s",
+                            name, e, exc_info=True,
+                        )
 
     # ------------------------------------------------------------------
     # Парсинг

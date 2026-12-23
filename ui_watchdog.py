@@ -84,8 +84,10 @@ class UIWatchdog:
         app_dir: Path | str,
         on_restart: Callable[[], None] | None = None,
         threshold: float = HANG_THRESHOLD,
+        logs_dir: Path | str | None = None,
     ) -> None:
         self._app_dir = Path(app_dir)
+        self._logs_dir = Path(logs_dir) if logs_dir else self._app_dir / "logs"
         self._on_restart = on_restart
         self._threshold = threshold
         self._clock = _make_clock()
@@ -197,7 +199,7 @@ class UIWatchdog:
             for ident, frame in sys._current_frames().items():
                 lines.append(f"\n--- thread {names.get(ident, ident)} ---")
                 lines.extend(traceback.format_stack(frame))
-            path = self._app_dir / "logs" / "ui-hang.log"
+            path = self._logs_dir / "ui-hang.log"
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")

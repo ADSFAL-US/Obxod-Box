@@ -1,0 +1,30 @@
+pkgname=obxod-box
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="Obxod-BOX VPN client"
+arch=('x86_64')
+url="https://github.com/ADSFAL-US/Obxod-Box"
+license=('custom')
+depends=('gtk3' 'webkit2gtk-4.1' 'gobject-introspection-runtime' 'cairo')
+source=()
+sha256sums=()
+
+prepare() {
+  mkdir -p "$srcdir/obxod-box"
+  cp -a "$startdir/app/." "$srcdir/obxod-box/"
+}
+
+package() {
+  install -d "$pkgdir/usr/lib/obxod-box"
+  cp -a "$srcdir/obxod-box/." "$pkgdir/usr/lib/obxod-box/"
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/lib/obxod-box/start.sh "$pkgdir/usr/bin/obxod-box"
+  install -Dm644 "$startdir/obxod-box.desktop" \
+      "$pkgdir/usr/share/applications/obxod-box.desktop"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$startdir/hicolor/${size}x${size}/apps/obxod-box.png" \
+        "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/obxod-box.png"
+  done
+  install -Dm644 "$startdir/org.obxod.box.policy" \
+      "$pkgdir/usr/share/polkit-1/actions/org.obxod.box.policy"
+}

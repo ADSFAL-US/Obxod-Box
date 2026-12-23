@@ -1,0 +1,23 @@
+<resources>
+
+    <!-- Базовая тема приложения: тёмная.
+         Раньше здесь стоял Theme.AppCompat.Light.DarkActionBar — из-за него
+         фон окна и системные панели были светлыми (белая полоса внизу).
+         ActionBar обязателен: toga_android вызывает getSupportActionBar().hide(). -->
+    <style name="AppTheme.Base" parent="Theme.AppCompat">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+        <item name="android:windowBackground">@color/colorPrimary</item>
+        <item name="android:statusBarColor">@color/colorPrimaryDark</item>
+        <item name="android:navigationBarColor">@color/colorPrimaryDark</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+    <!-- This may be overridden in other "values" directories. -->
+    <style name="AppTheme" parent="AppTheme.Base"/>
+
+    <style name="AppTheme.Launcher" parent="AppTheme.Base">
+        <item name="android:windowBackground">@drawable/splash_screen_background</item>
+    </style>
+</resources>

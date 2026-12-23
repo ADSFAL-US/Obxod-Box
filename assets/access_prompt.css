@@ -1,0 +1,137 @@
+/* ── Запрос доступа MCP-агента ─────────────────────────────────────── */
+
+.ap-root {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s ease;
+}
+
+.ap-root.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ap-root.closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ap-card {
+  box-sizing: border-box;
+  width: min(560px, 92vw);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  background: #3a3a3a;
+  border-radius: 24px;
+  padding: clamp(22px, 4vw, 40px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  transform: translateY(18px) scale(0.96);
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.ap-root.visible .ap-card { transform: none; }
+.ap-root.closing .ap-card { transform: translateY(10px) scale(0.98); }
+
+.ap-badge {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 16px;
+  border-radius: 18px;
+  background: #4a4a4a;
+  border: 3px solid #6c5ce7;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.ap-badge svg { display: block; }
+
+.ap-title {
+  margin: 0 0 8px;
+  font-size: clamp(18px, 2.4vw, 22px);
+  font-weight: 700;
+  color: #fff;
+}
+
+.ap-text {
+  margin: 0 auto 18px;
+  max-width: 44ch;
+  font-size: clamp(13px, 1.6vw, 15px);
+  line-height: 1.55;
+  color: #b8b8b8;
+}
+
+.ap-facts {
+  text-align: left;
+  background: #2f2f2f;
+  border: 1px solid #4a4a4a;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin: 0 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ap-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.ap-fact-label { color: #9a9a9a; }
+.ap-fact-value {
+  color: #fff;
+  font-weight: 600;
+  word-break: break-word;
+  text-align: right;
+}
+
+.ap-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.ap-btn {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 12px;
+  padding: 12px 22px;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease;
+}
+
+.ap-btn:active { transform: scale(0.97); }
+
+.ap-btn-allow { background: #6c5ce7; color: #fff; }
+.ap-btn-allow:hover { background: #7d6ff0; }
+
+.ap-btn-deny { background: #4a4a4a; color: #c8c8c8; }
+.ap-btn-deny:hover { background: #555; }
+
+@media (max-width: 520px), (max-height: 560px) {
+  .ap-root { padding: 12px; }
+  .ap-card { width: min(320px, 100%); padding: 18px 16px; border-radius: 20px; }
+  .ap-badge { width: 52px; height: 52px; margin-bottom: 12px; }
+  .ap-badge svg { width: 22px; height: 22px; }
+  .ap-title { font-size: 16px; }
+  .ap-text { font-size: 12.5px; margin-bottom: 14px; }
+  .ap-facts { padding: 12px; margin-bottom: 16px; }
+  .ap-fact { font-size: 13px; }
+  .ap-actions { flex-direction: column; gap: 8px; }
+  .ap-btn { width: 100%; padding: 12px 14px; font-size: 13.5px; }
+}

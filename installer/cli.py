@@ -287,7 +287,8 @@ def main():
         create_start_menu_shortcut=args.start_menu_shortcut,
         run_after_install=args.run_after,
         mode=InstallMode.CLI,
-        silent=args.silent
+        silent=args.silent,
+        core_choice=None,
     )
 
     # Create installer
@@ -300,6 +301,25 @@ def main():
 
     try:
         success = installer.install(args.payload)
+
+        # У CLI нет GUI-диалога: если версия ядра вне диапазона, спрашиваем
+        # в консоли (или молча оставляем выбор пользователя в неинтерактиве).
+        if not success and installer.last_error == "needs_core_prompt":
+            prompt = installer.core_prompt or {}
+            current = prompt.get("current", "?")
+            recommended = prompt.get("recommended", "?")
+            print(
+                f"Ядро {current} вне поддерживаемого диапазона этой версии "
+                f"клиента. Рекомендуемая: {recommended}."
+            )
+            choice = "keep"
+            if not args.silent and sys.stdin and sys.stdin.isatty():
+                answer = input(
+                    f"Обновить ядро до {recommended}? [y/N]: "
+                ).strip().lower()
+                choice = "update" if answer in ("y", "yes", "д", "да") else "keep"
+            print(f"Решение по версии ядра: {choice}")
+            success = installer.install(args.payload, core_choice=choice)
 
         print("-" * 50)
         if success:

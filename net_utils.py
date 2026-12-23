@@ -10,6 +10,7 @@ import logging
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -41,9 +42,136 @@ def is_admin() -> bool:
 _ELEVATED_ENV = "OBXOD_ELEVATED"
 
 
-def relaunch_as_admin() -> bool:
+def in_admin_group() -> bool:
+    """Член ли пользователь группы Administrators (даже с filtered-токеном).
+
+    IsUserAnAdmin() отвечает про текущий токен, а не про членство в группе.
+    Разница важна: у стандартного пользователя UAC покажет запрос пароля,
+    у администратора — «Да/Нет», а при отключённом UAC запроса не будет вовсе.
+    """
     if sys.platform != "win32":
         return False
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.AllocateAndInitializeSid.restype = ctypes.c_bool
+        advapi32.CheckTokenMembership.restype = ctypes.c_bool
+
+        class _SidAuthority(ctypes.Structure):
+            _fields_ = [("Value", ctypes.c_ubyte * 6)]
+
+        # SECURITY_NT_AUTHORITY (5) + SECURITY_BUILTIN_DOMAIN_RID (32)
+        # + DOMAIN_ALIAS_RID_ADMINS (544)
+        authority = _SidAuthority((0, 0, 0, 0, 0, 5))
+        sid = ctypes.c_void_p()
+        if not advapi32.AllocateAndInitializeSid(
+            ctypes.byref(authority), 2, 32, 544,
+            0, 0, 0, 0, 0, 0, ctypes.byref(sid),
+        ):
+            return False
+        try:
+            is_member = ctypes.c_int()
+            if not advapi32.CheckTokenMembership(None, sid, ctypes.byref(is_member)):
+                return False
+            return bool(is_member.value)
+        finally:
+            advapi32.FreeSid(sid)
+    except Exception:
+        return False
+
+
+def elevation_diagnostics() -> str:
+    """Почему UAC мог не показаться — одной строкой для лога."""
+    parts = [f"admin_group={in_admin_group()}"]
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        ) as key:
+            for name in (
+                "EnableLUA",
+                "ConsentPromptBehaviorAdmin",
+                "ConsentPromptBehaviorUser",
+                "PromptOnSecureDesktop",
+            ):
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                    parts.append(f"{name}={value}")
+                except OSError:
+                    pass
+    except OSError as e:
+        parts.append(f"policy_read_failed={e}")
+    return ", ".join(parts)
+
+
+def _console_hwnd() -> int | None:
+    """Окно консоли, чтобы запрос UAC был модальным к нему."""
+    try:
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        return int(hwnd) or None
+    except Exception:
+        return None
+
+
+class _SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_ulong),
+        ("fMask", ctypes.c_ulong),
+        ("hwnd", ctypes.c_void_p),
+        ("lpVerb", ctypes.c_wchar_p),
+        ("lpFile", ctypes.c_wchar_p),
+        ("lpParameters", ctypes.c_wchar_p),
+        ("lpDirectory", ctypes.c_wchar_p),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", ctypes.c_void_p),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", ctypes.c_wchar_p),
+        ("hkeyClass", ctypes.c_void_p),
+        ("dwHotKey", ctypes.c_ulong),
+        ("hIcon", ctypes.c_void_p),
+        ("hProcess", ctypes.c_void_p),
+    ]
+
+
+# ShellExecuteExW отдаёт настоящую причину отказа через GetLastError,
+# а ShellExecuteW — только общий код 5 и для «пользователь нажал Нет»,
+# и для «политика запрещает повышение».
+ERROR_CANCELLED = 1223
+_SEE_MASK_NOCLOSEPROCESS = 0x00000040
+_SEE_MASK_NOASYNC = 0x00000100
+
+
+def _shell_execute_runas(exe: str, params: str) -> tuple[bool, int]:
+    """Запуск с повышением прав. Возвращает (успех, код ошибки Win32)."""
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.restype = ctypes.c_bool
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
+
+    info = _SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(_SHELLEXECUTEINFOW)
+    info.fMask = _SEE_MASK_NOCLOSEPROCESS | _SEE_MASK_NOASYNC
+    info.hwnd = _console_hwnd()
+    info.lpVerb = "runas"
+    info.lpFile = exe
+    info.lpParameters = params or None
+    info.nShow = 1
+
+    ctypes.set_last_error(0)
+    ok = bool(shell32.ShellExecuteExW(ctypes.byref(info)))
+    err = ctypes.get_last_error()
+
+    if info.hProcess:
+        try:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(info.hProcess))
+        except Exception:
+            pass
+    return ok, err
+
+
+def relaunch_as_admin() -> bool:
+    if sys.platform != "win32":
+        return _relaunch_as_admin_linux()
 
     if getattr(sys, "frozen", False):
         exe = sys.executable
@@ -55,21 +183,60 @@ def relaunch_as_admin() -> bool:
     os.environ[_ELEVATED_ENV] = "1"
 
     try:
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", exe, params, None, 1,
-        )
+        ok, err = _shell_execute_runas(exe, params)
     except Exception as e:
-        logger.error("ShellExecuteW(runas) упал: %s", e)
+        logger.error("ShellExecuteExW(runas) упал: %s", e)
         os.environ.pop(_ELEVATED_ENV, None)
         return False
 
-    if result > 32:
+    if ok:
         logger.info("UAC принят, дочерний процесс запущен")
         return True
 
-    logger.warning("ShellExecuteW(runas) вернул код %s — UAC отклонён", result)
+    if err == ERROR_CANCELLED:
+        reason = "пользователь отклонил запрос"
+    elif err == 5:
+        reason = (
+            "доступ запрещён без показа запроса — политика UAC "
+            "(ConsentPromptBehaviorUser=0) или стандартная учётная запись"
+        )
+    else:
+        reason = f"Win32 error {err}"
+
+    logger.warning(
+        "Повышение прав не удалось: %s. %s", reason, elevation_diagnostics(),
+    )
     os.environ.pop(_ELEVATED_ENV, None)
     return False
+
+
+def _relaunch_as_admin_linux() -> bool:
+    """Linux: перезапуск через pkexec.
+
+    `env` не используется: pkexec матчит polkit-политику по первому аргументу,
+    а флаг OBXOD_ELEVATED выставляет сам start.sh.
+    """
+    if was_elevated_attempt():
+        return False
+    if shutil.which("pkexec") is None:
+        logger.warning("pkexec не найден — TUN-режим недоступен")
+        return False
+
+    import app_paths
+
+    start_sh = app_paths.APP_DIR / "start.sh"
+    if not start_sh.exists():
+        logger.warning("%s не найден — TUN-режим недоступен", start_sh)
+        return False
+
+    cmd = ["pkexec", str(start_sh), *sys.argv[1:]]
+    try:
+        subprocess.Popen(cmd, close_fds=True)
+    except Exception as e:
+        logger.error("pkexec не запустился: %s", e)
+        return False
+    logger.info("pkexec запущен, дочерний процесс стартует")
+    return True
 
 
 def _join_args(args: list[str]) -> str:
@@ -93,6 +260,39 @@ def was_elevated_attempt() -> bool:
 # ЗАФИКСИРОВАННЫЕ ВЕРСИИ
 # ══════════════════════════════════════════════════════════════════════
 XRAY_VERSION = "26.9.9"
+
+# Снимок релизов XTLS/Xray-core на момент сборки этого клиента.
+# (версия, prerelease) — флаг взят из GitHub Releases.
+# Порядок: новые сверху. Меняется ТОЛЬКО при выпуске новой версии клиента.
+XRAY_RELEASES: tuple[tuple[str, bool], ...] = (
+    ("26.11.9", False), ("26.10.31", False), ("26.10.21", False),
+    ("26.9.30", True), ("26.9.9", False), ("26.7.28", True),
+    ("26.7.11", True), ("26.6.27", True), ("26.6.22", True),
+    ("26.6.1", True), ("26.5.9", True), ("26.5.3", True),
+    ("26.4.25", True), ("26.4.17", True), ("26.4.15", True),
+    ("26.4.13", True), ("26.3.27", False), ("26.3.23", True),
+    ("26.2.6", False), ("26.2.4", True), ("26.2.2", True),
+    ("26.1.31", True), ("26.1.23", False), ("26.1.18", True),
+    ("26.1.13", True), ("25.12.8", False), ("25.12.2", True),
+    ("25.12.1", True), ("25.10.15", False), ("25.9.11", False),
+    ("25.9.10", True), ("25.9.5", False), ("25.8.31", True),
+    ("25.8.29", True), ("25.8.3", False), ("25.7.26", False),
+    ("25.7.25", True), ("25.7.24", True), ("25.7.23", True),
+    ("25.6.8", False),
+)
+
+# Рекомендуемая версия — статическая константа, а не вычисление от
+# XRAY_VERSION. XRAY_VERSION остаётся версией, которую скачивает первичная
+# установка (download_xray по умолчанию). Обе константы обязаны совпадать —
+# это проверяется тестом, но связывать их присваиванием нельзя: иначе
+# «рекомендуемая» перестанет быть независимым решением.
+RECOMMENDED_XRAY_VERSION = "26.9.9"
+
+# Поддерживаемый диапазон: рекомендуемая ± 2 стабильных релиза.
+# Беты в диапазон не входят, но остаются доступными для выбора.
+SUPPORTED_XRAY_VERSIONS: tuple[str, ...] = (
+    "26.10.31", "26.10.21", "26.9.9", "26.3.27", "26.2.6",
+)
 
 WINTUN_VERSION = "0.14.1"
 WINTUN_ZIP_URL = f"https://www.wintun.net/builds/wintun-{WINTUN_VERSION}.zip"
@@ -159,11 +359,12 @@ def _xray_release_asset() -> str:
     return "Xray-linux-64.zip"
 
 
-def xray_zip_url() -> str:
+def xray_zip_url(version: str | None = None) -> str:
     asset = _xray_release_asset()
+    version = version or XRAY_VERSION
     return (
         f"https://github.com/XTLS/Xray-core/releases/download/"
-        f"v{XRAY_VERSION}/{asset}"
+        f"v{version}/{asset}"
     )
 
 
@@ -329,6 +530,74 @@ def download_xray(
     return exe_path
 
 
+def download_xray_version(
+    version: str,
+    dest_dir: Path,
+    force: bool = False,
+    progress_cb: ProgressCB | None = None,
+) -> Path:
+    """Скачивает бинарник Xray указанной версии в dest_dir.
+
+    Имя файла содержит версию (`xray-<version>.exe` / `xray-<version>`) —
+    это и есть кеш ядер: повторный вызов для той же версии ничего не качает.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    bin_name = xray_binary_name()
+    stem, suffix = os.path.splitext(bin_name)
+    exe_path = dest_dir / f"{stem}-{version}{suffix}"
+
+    if exe_path.exists() and not force:
+        logger.info("%s уже существует: %s", exe_path.name, exe_path)
+        if progress_cb is not None:
+            try:
+                progress_cb(1, 1)
+            except Exception as exc:
+                logger.debug("download_xray_version: %s", exc)
+        return exe_path
+
+    asset = _xray_release_asset()
+    zip_path = dest_dir / f"{asset.replace('.zip', '')}-{version}.zip"
+    url = xray_zip_url(version)
+
+    logger.info("Скачиваю Xray %s (%s)...", version, asset)
+    try:
+        _urlretrieve_with_progress(url, zip_path, progress_cb)
+    except Exception as e:
+        raise RuntimeError(f"Не удалось скачать Xray {version}: {e}") from e
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = zf.namelist()
+            candidates = ("xray.exe", "xray")
+            member = next(
+                (
+                    n for n in names
+                    if n in candidates
+                    or any(n.endswith("/" + c) for c in candidates)
+                ),
+                None,
+            )
+            if member is None:
+                raise RuntimeError(
+                    f"В архиве Xray нет бинарника. Файлы: {names[:10]}"
+                )
+            with zf.open(member) as src, open(exe_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    except zipfile.BadZipFile as e:
+        raise RuntimeError(f"Архив Xray повреждён: {e}") from e
+    finally:
+        zip_path.unlink(missing_ok=True)
+
+    if sys.platform != "win32":
+        try:
+            exe_path.chmod(exe_path.stat().st_mode | 0o111)
+        except OSError as e:
+            logger.warning("Не удалось выставить +x на %s: %s", exe_path, e)
+
+    logger.info("%s извлечён в %s", exe_path.name, exe_path)
+    return exe_path
+
+
 def download_geofile(
     url: str,
     dest: Path,
@@ -356,26 +625,47 @@ def download_geofile(
     return dest
 
 
-def download_geofiles(geo_dir: Path) -> tuple[Path, Path]:
+def download_geofiles(geo_dir: Path, force: bool = False) -> tuple[Path, Path]:
     """Скачивает geoip.dat и geosite.dat в geo_dir (если их нет).
 
-    Совместимо со старым API без колбэка прогресса.
+    force=True — скачивать всегда, во временный файл, затем атомарно
+    подменять (`os.replace`), чтобы не оставить полузаписанный файл.
     """
     geo_dir.mkdir(parents=True, exist_ok=True)
     geoip = geo_dir / "geoip.dat"
     geosite = geo_dir / "geosite.dat"
+    failed: list[str] = []
 
     for path, url, name in (
         (geoip, GEOIP_URL, "geoip.dat"),
         (geosite, GEOSITE_URL, "geosite.dat"),
     ):
-        if path.exists():
+        if path.exists() and not force:
             logger.info("%s уже существует: %s", name, path)
+            continue
+        if force:
+            tmp = path.with_name(path.name + ".tmp")
+            try:
+                _urlretrieve_with_progress(url, tmp)
+                os.replace(tmp, path)
+                logger.info("%s обновлён: %s", name, path)
+            except Exception as e:
+                logger.warning("Не удалось обновить %s: %s", name, e)
+                tmp.unlink(missing_ok=True)
+                failed.append(name)
             continue
         try:
             download_geofile(url, path, name)
         except Exception as e:
             logger.warning("Не удалось скачать %s: %s", name, e)
+
+    if failed:
+        # force=True — явное действие пользователя из UI: молча «получилось»
+        # показывать нельзя, иначе он увидит «требуется перезапуск» без
+        # обновлённых файлов.
+        raise RuntimeError(
+            "Не удалось обновить geo-файлы: " + ", ".join(failed)
+        )
 
     return geoip, geosite
 
@@ -389,17 +679,24 @@ TUN_GATEWAY_V4 = "172.19.0.1/30"
 TUN_GATEWAY_V6 = "fdfe:dcba:9876::1/126"
 
 
-def _build_tun_inbound() -> dict:
+def _build_tun_inbound(mobile: bool = False) -> dict:
+    settings: dict = {
+        "name": TUN_INTERFACE_NAME,
+        "mtu": 1500,
+    }
+    if not mobile:
+        # Десктоп: Xray сам настраивает маршруты и адреса интерфейса.
+        settings["gateway"] = [TUN_GATEWAY_V4, TUN_GATEWAY_V6]
+        settings["dns"] = ["1.1.1.1", "8.8.8.8"]
+        settings["autoSystemRoutingTable"] = ["0.0.0.0/0", "::/0"]
+    # Android: адрес, маршруты и DNS задаёт VpnService, fd приходит из
+    # XRAY_TUN_FD. autoOutboundsInterface там не поддерживается ("auto"
+    # ядро отвергает), а без него outbound-сокеты идут по системному
+    # маршруту — это то, что нужно, т.к. приложение исключено из VPN.
     return {
         "tag": TUN_INBOUND_TAG,
         "protocol": "tun",
-        "settings": {
-            "name": TUN_INTERFACE_NAME,
-            "MTU": 1500,
-            "gateway": [TUN_GATEWAY_V4, TUN_GATEWAY_V6],
-            "dns": ["1.1.1.1", "8.8.8.8"],
-            "autoSystemRoutingTable": ["0.0.0.0/0", "::/0"],
-        },
+        "settings": settings,
         "sniffing": {
             "enabled": True,
             "destOverride": ["http", "tls", "quic"],
@@ -453,7 +750,8 @@ def _resolve_tun_target(cfg: dict) -> tuple[str, str] | None:
     return None
 
 
-def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | None = None) -> dict:
+def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | None = None,
+                         mobile: bool = False) -> dict:
     import copy
     cfg = copy.deepcopy(xray_config)
 
@@ -474,9 +772,9 @@ def apply_mode_to_config(xray_config: dict, mode: str, physical_iface: str | Non
     if want_tun:
         cfg.setdefault("inbounds", [])
         if not _has_tun_inbound(cfg):
-            tun = _build_tun_inbound()
+            tun = _build_tun_inbound(mobile=mobile)
             # Явно прописываем физический интерфейс для outbound-трафика Xray
-            if physical_iface:
+            if physical_iface and not mobile:
                 tun["settings"]["autoOutboundsInterface"] = physical_iface
             cfg["inbounds"].append(tun)
 
@@ -630,6 +928,158 @@ def apply_transport_compat(config: dict) -> dict:
 
 
 PROXY_INBOUND_PROTOS = frozenset({"socks", "http", "mixed"})
+PROXY_DEFAULT_PORT = 10808
+PROXY_PORT_RANGE = (10808, 10908)
+
+
+def local_ipv4() -> str:
+    """LAN-адрес устройства (для инструкции MCP-агенту).
+
+    UDP-connect не отправляет пакеты, но заставляет ОС выбрать исходящий
+    интерфейс. Без сети возвращаем 127.0.0.1.
+    """
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            s.connect(("8.8.8.8", 80))
+            addr = s.getsockname()[0]
+            if addr and not addr.startswith("0."):
+                return addr
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _port_is_free(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+            return True
+    except OSError:
+        return False
+
+
+def pick_proxy_port(preferred: int = PROXY_DEFAULT_PORT) -> int:
+    """Свободный порт для локального прокси.
+
+    На Android 10808 часто занят другим VPN-клиентом, поэтому при конфликте
+    берём следующий свободный из диапазона.
+    """
+    if _port_is_free(preferred):
+        return preferred
+    lo, hi = PROXY_PORT_RANGE
+    for port in range(lo, hi):
+        if port != preferred and _port_is_free(port):
+            return port
+    return preferred
+
+
+def ensure_proxy_inbound(config: dict, port: int | None = None) -> dict:
+    """Гарантирует наличие локального mixed-инбаунда.
+
+    Некоторые конфиги (и тестовые провайдеры) приходят без socks/http/mixed
+    инбаундов — тогда ядру нечего слушать и UI не может подключиться.
+    """
+    for ib in config.get("inbounds") or []:
+        if (ib.get("protocol") or "").lower() in PROXY_INBOUND_PROTOS:
+            return config
+    if port is None:
+        port = pick_proxy_port()
+    config.setdefault("inbounds", []).append({
+        "tag": "obxod-proxy-in",
+        "listen": "127.0.0.1",
+        "port": port,
+        "protocol": "mixed",
+        "settings": {"auth": "noauth", "udp": True},
+        "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]},
+    })
+    return config
+
+
+def ensure_stats_api(
+    config: dict,
+    port: int | None = None,
+    *,
+    listen: str = "127.0.0.1",
+    socket_path: str | None = None,
+    stats: list[str] | None = None,
+) -> dict:
+    """Добавляет api-инбаунд и StatsService для подсчёта трафика.
+
+    Ядро отдаёт счётчики только через gRPC-API, поэтому нужен
+    dokodemo-door с тегом api; читаем их через `xray api statsquery`.
+
+    Наружу отдаём только StatsService: HandlerService/LoggerService
+    позволяют читать инбаунды/аутбаунды и менять их на лету, поэтому
+    приложению они не нужны. На Unix-платформах API слушает unix-сокет
+    в приватном каталоге, а не TCP-порт.
+
+    ``stats`` — список включённых пользователем категорий мониторинга.
+    В policy.system попадают только нужные счётчики, чтобы не собирать
+    лишние данные (безопасность и производительность).
+    """
+    config["api"] = {
+        "tag": "api",
+        "services": ["StatsService"],
+    }
+    config.setdefault("stats", {})
+    enabled = set(stats or ())
+    policy = config.setdefault("policy", {})
+    system = policy.setdefault("system", {})
+    # Счётчики инбаундов нужны для трафика TUN/прокси и скорости.
+    inbound = bool(enabled & {
+        "state", "speed", "volume", "inbound_up", "inbound_down",
+        "proxy_up", "proxy_down",
+    })
+    system["statsInboundUplink"] = inbound
+    system["statsInboundDownlink"] = inbound
+    system["statsOutboundUplink"] = "outbound_up" in enabled
+    system["statsOutboundDownlink"] = "outbound_down" in enabled
+    system["statsUserUplink"] = "user_up" in enabled
+    system["statsUserDownlink"] = "user_down" in enabled
+    if "online_users" in enabled:
+        system["statsUserOnline"] = True
+    if "system" in enabled:
+        system["statsSystem"] = True
+    inbounds = config.setdefault("inbounds", [])
+    for ib in inbounds:
+        if ib.get("tag") == "api":
+            if socket_path:
+                ib.pop("port", None)
+                ib["listen"] = socket_path
+            else:
+                ib["listen"] = listen
+                ib["port"] = port
+            return config
+    if socket_path:
+        inbounds.append({
+            "tag": "api",
+            "listen": socket_path,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1"},
+        })
+    else:
+        inbounds.append({
+            "tag": "api",
+            "listen": listen,
+            "port": port,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1"},
+        })
+    routing = config.setdefault("routing", {})
+    rules = routing.setdefault("rules", [])
+    if not any("api" in (r.get("inboundTag") or []) for r in rules):
+        rules.insert(0, {
+            "type": "field",
+            "inboundTag": ["api"],
+            "outboundTag": "api",
+        })
+    return config
 
 
 def apply_proxy_security(

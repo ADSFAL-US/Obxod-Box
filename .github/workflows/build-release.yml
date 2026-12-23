@@ -24,11 +24,81 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Windows Release
+  # ────────────────────────────────────────────────────────────────────
+  # Версия считается один раз и раздаётся остальным job'ам.
+  # ────────────────────────────────────────────────────────────────────
+  version:
+    name: Compute version
+    runs-on: ubuntu-latest
+    outputs:
+      new_version: ${{ steps.write-version.outputs.new_version }}
+      bump: ${{ steps.bump.outputs.bump }}
+      latest_version: ${{ steps.version.outputs.latest_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine bump type
+        id: bump
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            bump="${{ github.event.inputs.bump }}"
+          else
+            parents=$(git log -1 --pretty=%P HEAD)
+            count=$(echo "$parents" | wc -w)
+            if [ "$count" -gt 1 ]; then
+              merge_commits=$(git rev-list --count ^HEAD^1 HEAD)
+              if [ "$merge_commits" -gt 20 ]; then bump="z"; else bump="y"; fi
+            else
+              bump="x"
+            fi
+          fi
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+
+      - name: Get latest version from GitHub
+        id: version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          latest=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" \
+            | python -c "import json,sys; print(json.load(sys.stdin).get('tag_name',''))" 2>/dev/null || true)
+          latest="${latest#v}"
+          if ! echo "$latest" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            latest="0.0.0"
+          fi
+          echo "latest_version=$latest" >> "$GITHUB_OUTPUT"
+
+      - name: Compute and write version
+        id: write-version
+        env:
+          LATEST_VERSION: ${{ steps.version.outputs.latest_version }}
+          BUMP_TYPE: ${{ steps.bump.outputs.bump }}
+        shell: bash
+        run: |
+          IFS='.' read -r z y x <<< "$LATEST_VERSION"
+          case "$BUMP_TYPE" in
+            z) z=$((z+1)); y=0; x=0 ;;
+            y) y=$((y+1)); x=0 ;;
+            x) x=$((x+1)) ;;
+          esac
+          new_version="$z.$y.$x"
+          python scripts/set_version.py "$new_version"
+          echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
+
+  # ────────────────────────────────────────────────────────────────────
+  # Windows: SFX-установщик + bundle zip
+  # ────────────────────────────────────────────────────────────────────
+  windows:
+    name: Build Windows
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 30
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,13 +120,10 @@ jobs:
         run: |
           $runtimeUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
           $runtimeZip = "python-embed.zip"
-          Write-Host "Downloading Python embeddable runtime..."
           Invoke-WebRequest -Uri $runtimeUrl -OutFile $runtimeZip
-          Write-Host "Extracting runtime..."
           Expand-Archive -Path $runtimeZip -DestinationPath runtime -Force
           Remove-Item $runtimeZip
 
-          # Embeddable builds ignore PYTHONPATH; site-packages must be listed in the ._pth file.
           $pth = Get-ChildItem -LiteralPath "runtime" -Filter "python*._pth" | Select-Object -First 1
           if (-not $pth) { throw "python*._pth not found in runtime" }
           $pthLines = Get-Content -LiteralPath $pth.FullName
@@ -72,7 +139,6 @@ jobs:
           & ".\runtime\python.exe" "runtime/get-pip.py" --no-warn-script-location
           if ($LASTEXITCODE -ne 0) { throw "get-pip.py failed with exit code $LASTEXITCODE" }
           Remove-Item "runtime/get-pip.py"
-          Write-Host "Runtime ready at $(Get-Location)/runtime"
 
       - name: Install Python dependencies
         run: |
@@ -80,16 +146,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Install tkinter into embeddable runtime
-        run: |
-          $runtimeDir = "runtime"
-          Write-Host "Installing tkinter-embed into embeddable runtime using system Python..."
-          python -m pip install tkinter-embed --target "$runtimeDir"
-          Write-Host "tkinter installed into embeddable runtime"
+        run: python -m pip install tkinter-embed --target runtime
 
       - name: Install app dependencies into embeddable runtime
         run: |
-          # The shipped runtime must be self-contained: the installer copies runtime/ as-is
-          # and start.bat only bootstraps it when toga is missing.
           & ".\runtime\python.exe" -m pip install --no-warn-script-location -r requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "pip install into runtime failed with exit code $LASTEXITCODE" }
 
@@ -98,152 +158,299 @@ jobs:
           & ".\runtime\python.exe" -c "import tkinter, toga, psutil; from toga.handlers import WeakrefCallable; print('runtime imports OK')"
           if ($LASTEXITCODE -ne 0) { throw "embeddable runtime is missing required modules" }
 
-      - name: Determine bump type
-        id: bump
-        run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $bump = "${{ github.event.inputs.bump }}"
-            Write-Host "Using manual bump from input: $bump"
-          } else {
-            $parents = git log -1 --pretty=%P HEAD
-            $parentCount = ($parents -split '\s+').Where({ $_ }).Count
-            if ($parentCount -gt 1) {
-              $mergeCommits = [int](git rev-list --count ^HEAD^1 HEAD)
-              Write-Host "Merge commit detected with $mergeCommits commits in branch"
-              if ($mergeCommits -gt 20) {
-                  $bump = "z"
-                Write-Host "More than 20 commits -> MAJOR bump (x+1)"
-              } else {
-                $bump = "y"
-                Write-Host "20 or fewer commits -> MINOR bump (y+1)"
-              }
-            } else {
-                $bump = "x"
-              Write-Host "Direct commit -> PATCH bump (z+1)"
-            }
-          }
-          echo "bump=$bump" >> $env:GITHUB_OUTPUT
-
-      - name: Get latest version from GitHub
-        id: version
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $headers = @{
-            Accept = "application/vnd.github+json"
-            "X-GitHub-Api-Version" = "2022-11-28"
-            Authorization = "Bearer $env:GITHUB_TOKEN"
-          }
-          $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest"
-          try {
-            $release = Invoke-RestMethod -Uri $releaseUrl -Headers $headers
-            $latestTag = [string]$release.tag_name
-            if ($latestTag -notmatch '^v?(\d+\.\d+\.\d+)$') {
-              throw "Latest GitHub release has an invalid version tag: $latestTag"
-            }
-            $version = $Matches[1]
-            Write-Host "Latest GitHub release: $latestTag"
-            Write-Host "Latest version: $version"
-          } catch {
-            if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
-              $version = "0.0.0"
-              Write-Host "No GitHub releases found, starting from v$version"
-            } else {
-              throw
-            }
-          }
-          echo "latest_version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Compute and write version
-        id: write-version
-        env:
-          LATEST_VERSION: ${{ steps.version.outputs.latest_version }}
-          BUMP_TYPE: ${{ steps.bump.outputs.bump }}
-        run: |
-          $latestVersion = $env:LATEST_VERSION
-          $bump = $env:BUMP_TYPE
-
-          $p = $latestVersion.Split('.')
-          $z = [int]$p[0]; $y = [int]$p[1]; $x = [int]$p[2]
-          switch ($bump.ToLowerInvariant()) {
-            'z' { $z++; $y = 0; $x = 0 }
-            'y' { $y++; $x = 0 }
-            'x' { $x++ }
-          }
-          $newVersion = "$z.$y.$x"
-          Write-Host "Computed new version: v$newVersion (bump: $bump)"
-
-          $content = """Версия приложения Obxod-BOX.""" + "`n`n__version__ = `"$newVersion`"" + "`n"
-          Set-Content -Path "version.py" -Value $content -Encoding utf8
-          Write-Host "Written __version__ = $newVersion to version.py"
-
-          echo "new_version=$newVersion" >> $env:GITHUB_OUTPUT
-
       - name: Build Release
-        id: build
-        working-directory: ${{ github.workspace }}
         env:
-          LATEST_VERSION: ${{ steps.version.outputs.latest_version }}
-          BUMP_TYPE: ${{ steps.bump.outputs.bump }}
-          NEW_VERSION: ${{ steps.write-version.outputs.new_version }}
+          LATEST_VERSION: ${{ needs.version.outputs.latest_version }}
+          BUMP_TYPE: ${{ needs.version.outputs.bump }}
           NO_INSTALLER: ${{ github.event.inputs.no_installer }}
         run: |
-          $latestVersion = $env:LATEST_VERSION
-          $bump = $env:BUMP_TYPE
-          $newVersion = $env:NEW_VERSION
-          $noInstaller = $env:NO_INSTALLER
-
-          Write-Host "Working directory: $(Get-Location)"
-          Write-Host "Building from v$latestVersion -> v$newVersion with bump '$bump'"
-          if ($noInstaller -eq 'true') {
-            & "${{ github.workspace }}\mkbuild.ps1" -BaseVersion $latestVersion -Bump $bump -NoInstaller
+          if ($env:NO_INSTALLER -eq 'true') {
+            & "${{ github.workspace }}\mkbuild.ps1" -BaseVersion $env:LATEST_VERSION -Bump $env:BUMP_TYPE -NoInstaller
           } else {
-            & "${{ github.workspace }}\mkbuild.ps1" -BaseVersion $latestVersion -Bump $bump
+            & "${{ github.workspace }}\mkbuild.ps1" -BaseVersion $env:LATEST_VERSION -Bump $env:BUMP_TYPE
           }
 
-      - name: Find built artifacts
-        id: artifacts
+      - name: Collect artifacts
         run: |
-          $version = "${{ steps.write-version.outputs.new_version }}"
-          $bundleDir = ".\build-bundle"
-
-          $installer = Get-ChildItem -LiteralPath $bundleDir -Filter "Obxod-BOX-Setup-v$version.exe" | Select-Object -First 1
-          if ($installer) {
-            echo "installer_path=$($installer.FullName)" >> $env:GITHUB_OUTPUT
-            Write-Host "Installer: $($installer.FullName)"
-          } elseif ("${{ inputs.no_installer }}" -ne "true") {
-            throw "Installer not found for version $version"
-          }
-          $bundleDirPath = Join-Path $bundleDir "obxod-box-v$version"
+          $version = "${{ needs.version.outputs.new_version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $installer = Get-ChildItem -LiteralPath ".\build-bundle" -Filter "Obxod-BOX-Setup-v$version.exe" | Select-Object -First 1
+          if ($installer) { Copy-Item $installer.FullName dist\ }
+          $bundleDirPath = Join-Path ".\build-bundle" "obxod-box-v$version"
           if (-not (Test-Path -LiteralPath $bundleDirPath -PathType Container)) {
-            throw "Bundle directory not found for version $version`: $bundleDirPath"
+            throw "Bundle directory not found: $bundleDirPath"
           }
-          $bundleArchive = Join-Path $bundleDir "obxod-box-v$version-bundle.zip"
-          Compress-Archive -Path $bundleDirPath -DestinationPath $bundleArchive -CompressionLevel Optimal -Force
-          echo "bundle_path=$bundleArchive" >> $env:GITHUB_OUTPUT
-          Write-Host "Bundle archive: $bundleArchive"
-          echo "version=$version" >> $env:GITHUB_OUTPUT
+          Compress-Archive -Path $bundleDirPath -DestinationPath "dist\obxod-box-v$version-bundle.zip" -CompressionLevel Optimal -Force
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Linux: встроенный Python-рантайм (PBS 3.11 + PyGObject)
+  # ────────────────────────────────────────────────────────────────────
+  linux-runtime:
+    name: Build Linux runtime
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgirepository-2.0-dev libcairo2-dev pkg-config \
+            gobject-introspection libglib2.0-dev
+
+      - name: Download python-build-standalone
+        run: |
+          PBS_TAG="20241206"
+          PBS_PY_VER="3.11.11"
+          url="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_PY_VER}+${PBS_TAG}-x86_64-unknown-linux-gnu-install_only.tar.gz"
+          curl -fL --retry 3 -o pbs.tar.gz "$url"
+          mkdir -p runtime
+          tar -xzf pbs.tar.gz -C runtime
+          rm pbs.tar.gz
+
+      - name: Install Python dependencies
+        run: |
+          PY=runtime/python/bin/python3
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install PyGObject
+          "$PY" -m pip install -r requirements.txt
+          "$PY" -c "import gi, toga, psutil; print('linux runtime OK')"
+          touch runtime/.packaged
+
+      - name: Upload runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-linux-x86_64
+          path: runtime
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Linux: .deb
+  # ────────────────────────────────────────────────────────────────────
+  linux-deb:
+    name: Build .deb
+    needs: [version, linux-runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-linux-x86_64
+          path: runtime
+
+      - name: Assemble package tree
+        run: |
+          VERSION="${{ needs.version.outputs.new_version }}"
+          ROOT="pkg/obxod-box"
+          mkdir -p "$ROOT/usr/lib/obxod-box" "$ROOT/usr/bin" \
+            "$ROOT/usr/share/applications" \
+            "$ROOT/usr/share/icons/hicolor" \
+            "$ROOT/usr/share/polkit-1/actions" "$ROOT/DEBIAN"
+
+          rsync -a --exclude '.git' --exclude 'build' --exclude 'build-bundle' \
+            --exclude 'packaging' --exclude 'tests' --exclude '.github' \
+            --exclude 'cfg/app-config.json' --exclude 'cfg/x-ray_conf.json' \
+            --exclude 'cfg/providers' --exclude 'logs' --exclude 'bin' --exclude 'geo' \
+            ./ "$ROOT/usr/lib/obxod-box/"
+          cp -a runtime "$ROOT/usr/lib/obxod-box/runtime"
+          chmod +x "$ROOT/usr/lib/obxod-box/start.sh"
+
+          ln -s /usr/lib/obxod-box/start.sh "$ROOT/usr/bin/obxod-box"
+          cp packaging/linux/obxod-box.desktop "$ROOT/usr/share/applications/"
+          for size in 16 24 32 48 64 128 256 512; do
+            mkdir -p "$ROOT/usr/share/icons/hicolor/${size}x${size}/apps"
+            cp "assets/icons/hicolor/${size}x${size}/apps/obxod-box.png" \
+              "$ROOT/usr/share/icons/hicolor/${size}x${size}/apps/obxod-box.png"
+          done
+          cp packaging/linux/org.obxod.box.policy "$ROOT/usr/share/polkit-1/actions/"
+
+          sed "s/^Version: .*/Version: $VERSION/" \
+            packaging/linux/debian/DEBIAN/control > "$ROOT/DEBIAN/control"
+          chmod 755 "$ROOT/DEBIAN"
+
+      - name: Build .deb
+        run: |
+          VERSION="${{ needs.version.outputs.new_version }}"
+          mkdir -p dist
+          dpkg-deb --build --root-owner-group pkg/obxod-box "dist/obxod-box_${VERSION}_amd64.deb"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Linux: Arch
+  # ────────────────────────────────────────────────────────────────────
+  linux-arch:
+    name: Build Arch package
+    needs: [version, linux-runtime]
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 30
+    steps:
+      - name: Install base tools
+        run: |
+          pacman -Sy --noconfirm base-devel git rsync
+          useradd -m builder
+
+      - name: Checkout repository
+        run: |
+          git config --global --add safe.directory '*'
+          git clone --depth 1 "https://github.com/${{ github.repository }}.git" /src
+          cd /src && git fetch --depth 1 origin "${{ github.sha }}" && git checkout FETCH_HEAD
+
+      - name: Download runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-linux-x86_64
+          path: /src/runtime
+
+      - name: Assemble app tree
+        run: |
+          mkdir -p /src/packaging/arch/app
+          rsync -a --exclude '.git' --exclude 'build' --exclude 'build-bundle' \
+            --exclude 'packaging' --exclude 'tests' --exclude '.github' \
+            --exclude 'cfg/app-config.json' --exclude 'cfg/x-ray_conf.json' \
+            --exclude 'cfg/providers' --exclude 'logs' --exclude 'bin' --exclude 'geo' \
+            /src/ /src/packaging/arch/app/
+          cp -a /src/runtime /src/packaging/arch/app/runtime
+          chmod +x /src/packaging/arch/app/start.sh
+          cp /src/packaging/linux/obxod-box.desktop /src/packaging/arch/
+          cp /src/packaging/linux/org.obxod.box.policy /src/packaging/arch/
+          cp -a /src/assets/icons/hicolor /src/packaging/arch/hicolor
+          sed -i "s/^pkgver=.*/pkgver=${{ needs.version.outputs.new_version }}/" \
+            /src/packaging/arch/PKGBUILD
+          chown -R builder:builder /src/packaging/arch
+
+      - name: Build package
+        run: |
+          pacman -S --noconfirm --asdeps gtk3 webkit2gtk-4.1 gobject-introspection-runtime cairo
+          su builder -c "cd /src/packaging/arch && makepkg --nodeps --noconfirm"
+          mkdir -p /src/dist
+          cp /src/packaging/arch/*.pkg.tar.zst /src/dist/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arch
+          path: /src/dist/*
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Linux: исходники + start.sh
+  # ────────────────────────────────────────────────────────────────────
+  linux-src:
+    name: Build Linux source tarball
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pack sources
+        run: |
+          VERSION="${{ needs.version.outputs.new_version }}"
+          mkdir -p dist
+          tar --exclude='.git' --exclude='build' --exclude='build-bundle' \
+            --exclude='cfg/app-config.json' --exclude='cfg/x-ray_conf.json' \
+            --exclude='cfg/providers' --exclude='logs' --exclude='bin' --exclude='geo' \
+            --exclude='runtime' \
+            -czf "dist/obxod-box-${VERSION}-linux-src.tar.gz" .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-src
+          path: dist/*
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Android: debug APK (Briefcase)
+  # ────────────────────────────────────────────────────────────────────
+  android:
+    name: Build Android APK
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Briefcase
+        run: |
+          python -m pip install --upgrade pip
+          pip install briefcase==0.4.7
+
+      - name: Create and build APK
+        run: |
+          briefcase create android
+          python scripts/patch_android_build.py android/gradle/app
+          briefcase build android
+
+      - name: Collect APK
+        run: |
+          VERSION="${{ needs.version.outputs.new_version }}"
+          mkdir -p dist
+          cp android/gradle/app/build/outputs/apk/debug/app-debug.apk \
+            "dist/obxod-box-${VERSION}-android.apk"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*
+          retention-days: 7
+
+  # ────────────────────────────────────────────────────────────────────
+  # Один релиз на все платформы
+  # ────────────────────────────────────────────────────────────────────
+  release:
+    name: Publish release
+    needs: [version, windows, linux-deb, linux-arch, linux-src, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         with:
-          tag_name: v${{ steps.artifacts.outputs.version }}
-          name: Release v${{ steps.artifacts.outputs.version }}
-          draft: false
-          prerelease: false
+          tag_name: v${{ needs.version.outputs.new_version }}
+          name: Release v${{ needs.version.outputs.new_version }}
           generate_release_notes: true
-          files: |
-            ${{ steps.artifacts.outputs.installer_path }}
-            ${{ steps.artifacts.outputs.bundle_path }}
+          files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload artifacts for manual download
-        uses: actions/upload-artifact@v4
-        with:
-          name: obxod-box-release-${{ steps.artifacts.outputs.version }}
-          path: |
-            ${{ steps.artifacts.outputs.installer_path }}
-            ${{ steps.artifacts.outputs.bundle_path }}
-          retention-days: 90

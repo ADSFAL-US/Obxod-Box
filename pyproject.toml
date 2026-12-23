@@ -1,3 +1,57 @@
+[tool.briefcase]
+project_name = "Obxod-BOX"
+bundle = "org.obxod"
+version = "0.0.0"
+url = "https://github.com/ADSFAL-US/Obxod-Box"
+license = "MIT"
+license-files = ["LICENSE"]
+author = "ADSFAL-US"
+author_email = "noreply@example.com"
+
+[tool.briefcase.app.obxod-box]
+formal_name = "Obxod-BOX"
+description = "Клиент для обхода блокировок"
+icon = "assets/logo500x500"
+sources = [
+    "obxod_box",
+    "main.py", "main_window.py", "loading_window.py", "config.py",
+    "app_paths.py", "app_restart.py", "autostart.py", "auto_update.py",
+    "android_vpn.py", "android_back.py", "android_shake.py", "debug_server.py",
+    "dotnet_runtime.py", "network_diagnostics.py", "network_watcher.py",
+    "net_utils.py", "platform_info.py", "platform_tray.py",
+    "runtime_utils.py", "single_instance.py", "ui_watchdog.py",
+    "geo_index.py", "routing_store.py", "notification_design.py", "iface_io.py",
+    "xray_stats.py",
+    "version.py", "xray_errors.py", "xray_manager.py", "xray_supervisor.py",
+    "assets", "cfg/routing/RU-auto-routing.json",
+    "cfg/routing/RU-gov-direct.json",
+]
+# Десктопные сборки берут зависимости из requirements.txt, а не из Briefcase.
+# Мета-пакет `toga` здесь нельзя: он тянет toga-gtk (pycairo), который под
+# Chaquopy не собирается. Android-бэкенд подключается отдельно ниже.
+requires = []
+
+[tool.briefcase.app.obxod-box.android]
+requires = ["toga-android==0.5.7"]
+build_gradle_extra_content = """
+chaquopy {
+    defaultConfig {
+        staticProxy("toga_android.widgets.internal.webview")
+    }
+}
+android {
+    packagingOptions {
+        jniLibs {
+            // Без этого .so остаются внутри APK и exec из nativeLibraryDir невозможен.
+            useLegacyPackaging = true
+        }
+    }
+}
+"""
+build_gradle_dependencies = ["androidx.webkit:webkit:1.15.0"]
+permission.INTERNET = true
+permission.ACCESS_NETWORK_STATE = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

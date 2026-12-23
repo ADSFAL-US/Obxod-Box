@@ -272,5 +272,30 @@ class CoreCacheTests(unittest.TestCase):
             self.assertEqual(manager._core_version, "26.9.9")
 
 
+class InstallerLaunchTests(unittest.TestCase):
+    def test_launch_app_uses_cmd_without_duplicate_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install_path = Path(tmp)
+            start_bat = install_path / "start.bat"
+            start_bat.write_text("@echo off\n", encoding="utf-8")
+            installer = ObxodBoxInstaller(
+                InstallConfig(install_path=install_path)
+            )
+
+            with patch.dict("os.environ", {"COMSPEC": r"C:\Windows\System32\cmd.exe"}):
+                with patch("installer.core.subprocess.Popen") as popen:
+                    installer._launch_app()
+
+            popen.assert_called_once_with(
+                [
+                    r"C:\Windows\System32\cmd.exe",
+                    "/d",
+                    "/c",
+                    str(start_bat),
+                ],
+                cwd=str(install_path),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

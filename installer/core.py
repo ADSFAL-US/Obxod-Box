@@ -554,7 +554,7 @@ class ObxodBoxInstaller:
         ps_script = f"""
 $WshShell = New-Object -ComObject WScript.Shell
 $targetPath = "{comspec}"
-$arguments = '/c ""{start_bat}""'
+$arguments = '/d /c "{start_bat}"'
 $workDir = "{work_dir}"
 $name = "{name}"
 $iconPath = "{icon_path}"
@@ -720,10 +720,10 @@ $shortcut.Save()
             # CreateProcess не умеет запускать .bat напрямую — нужен cmd.exe.
             comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
             subprocess.Popen(
-                [comspec, "/c", f'""{start_bat}""'],
+                [comspec, "/d", "/c", str(start_bat)],
                 cwd=str(self.install_path),
             )
-            logger.info("Application launched")
+            logger.info("Application launch command started")
         except Exception as e:
             logger.warning(f"Failed to launch application: {e}")
 

@@ -111,6 +111,9 @@ jobs:
           python-version: '3.11'
           architecture: 'x64'
 
+      - name: Write application version
+        run: python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
+
       - name: Install 7-Zip
         run: |
           choco install 7zip -y --no-progress
@@ -254,6 +257,7 @@ jobs:
       - name: Assemble package tree
         run: |
           VERSION="${{ needs.version.outputs.new_version }}"
+          python scripts/set_version.py "$VERSION"
           ROOT="pkg/obxod-box"
           mkdir -p "$ROOT/usr/lib/obxod-box" "$ROOT/usr/bin" \
             "$ROOT/usr/share/applications" \
@@ -306,7 +310,7 @@ jobs:
     steps:
       - name: Install base tools
         run: |
-          pacman -Sy --noconfirm base-devel git rsync
+          pacman -Sy --noconfirm base-devel git rsync python
           useradd -m builder
 
       - name: Checkout repository
@@ -323,6 +327,8 @@ jobs:
 
       - name: Assemble app tree
         run: |
+          cd /src
+          python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
           mkdir -p /src/packaging/arch/app
           rsync -a --exclude '.git' --exclude 'build' --exclude 'build-bundle' \
             --exclude 'packaging' --exclude 'tests' --exclude '.github' \
@@ -366,6 +372,7 @@ jobs:
       - name: Pack sources
         run: |
           VERSION="${{ needs.version.outputs.new_version }}"
+          python scripts/set_version.py "$VERSION"
           mkdir -p dist
           tar --exclude='.git' --exclude='build' --exclude='build-bundle' \
             --exclude='dist' \
@@ -413,9 +420,7 @@ jobs:
           pip install briefcase==0.4.7
 
       - name: Write version
-        run: |
-          python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
-          echo "__version__ = \"${{ needs.version.outputs.new_version }}\"" > version.py
+        run: python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
 
       - name: Create and build APK
         run: |

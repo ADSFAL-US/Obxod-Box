@@ -2743,6 +2743,12 @@
 
     const initialMode = "__INITIAL_MODE__";
     const isMobilePlatform = __IS_MOBILE__;
+    if (!isMobilePlatform) {
+      const interfaceTab = document.querySelector('.settings-tab[data-tab="interface"]');
+      const interfacePage = document.querySelector('.settings-page[data-page="interface"]');
+      if (interfaceTab) interfaceTab.style.display = 'none';
+      if (interfacePage) interfacePage.style.display = 'none';
+    }
     const segments = document.querySelectorAll('.toggle-segment');
     if (isMobilePlatform) {
       // На Android системный TUN называется VPN — подписываем переключатель так.

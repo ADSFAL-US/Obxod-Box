@@ -570,14 +570,14 @@ class ObxodBoxInstaller:
 
         ps_lines = [
             "$WshShell = New-Object -ComObject WScript.Shell",
-            f'$targetPath = "{target_path}"',
-            f'$arguments = "{arguments}"',
-            f'$workDir = "{work_dir}"',
-            f'$iconPath = "{icon_path}"',
+            f"$targetPath = '{target_path}'",
+            f"$arguments = '{arguments}'",
+            f"$workDir = '{work_dir}'",
+            f"$iconPath = '{icon_path}'",
         ]
 
         for loc in locations:
-            ps_lines.append(f'$lnkPath = "{loc}"')
+            ps_lines.append(f"$lnkPath = '{loc}'")
             ps_lines.append("if (Test-Path $lnkPath) {")
             ps_lines.append("  $shortcut = $WshShell.CreateShortcut($lnkPath)")
             ps_lines.append("  $shortcut.TargetPath = $targetPath")

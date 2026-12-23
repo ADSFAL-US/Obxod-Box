@@ -160,6 +160,14 @@ MIT License — см. файл [LICENSE](LICENSE) для деталей.
 4. Запушьте ветку (`git push origin feature/amazing-feature`)
 5. Откройте Pull Request
 
+## 📖 Документация для агентов и разработчиков
+
+Модульная документация находится в [`/docs/for-agents/`](docs/for-agents/):
+
+- [AGENTS.md](docs/for-agents/AGENTS.md) — точка входа, обзор проекта и ссылки на все документы
+- [worktree.md](docs/for-agents/worktree.md) — назначение всех элементов верхнего уровня в дереве репозитория
+- [modules.md](docs/for-agents/modules.md) — подробное описание ключевых Python-модулей
+
 ## 📞 Поддержка
 
 - Issues: [GitHub Issues](https://github.com/ADSFAL-US/Obxod-Box/issues)

@@ -414,7 +414,19 @@ def set_state_text(text: str) -> None:
 
 
 def update_notification(
-    title: str, up: int, down: int, speed_up: int = 0, speed_down: int = 0
+    title: str,
+    up: int,
+    down: int,
+    speed_up: int = 0,
+    speed_down: int = 0,
+    *,
+    content: str | None = None,
+    subtext: str | None = None,
+    body: str | None = None,
+    icon: str | None = None,
+    show_pause: bool = True,
+    show_disconnect: bool = True,
+    stats: str | None = None,
 ) -> None:
     """Обновляет текст уведомления: название конфига, скорость и объём.
 
@@ -423,16 +435,26 @@ def update_notification(
     """
     if not _available():
         return
-    _send_action(
-        ACTION_UPDATE,
-        {
-            "title": title,
-            "up": int(up),
-            "down": int(down),
-            "speedUp": int(speed_up),
-            "speedDown": int(speed_down),
-        },
-    )
+    extras: dict = {
+        "title": title,
+        "up": int(up),
+        "down": int(down),
+        "speedUp": int(speed_up),
+        "speedDown": int(speed_down),
+        "showPause": 1 if show_pause else 0,
+        "showDisconnect": 1 if show_disconnect else 0,
+    }
+    if content is not None:
+        extras["content"] = content
+    if subtext is not None:
+        extras["subtext"] = subtext
+    if body is not None:
+        extras["body"] = body
+    if icon:
+        extras["icon"] = icon
+    if stats is not None:
+        extras["stats"] = stats
+    _send_action(ACTION_UPDATE, extras)
 
 
 async def wait_for_fd(timeout: float = 30.0) -> int:

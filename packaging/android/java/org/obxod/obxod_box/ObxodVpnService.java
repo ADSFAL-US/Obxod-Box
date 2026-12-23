@@ -43,6 +43,13 @@ public class ObxodVpnService extends VpnService {
     public static final String EXTRA_STATE = "state";
     public static final String EXTRA_SPEED_UP = "speedUp";
     public static final String EXTRA_SPEED_DOWN = "speedDown";
+    public static final String EXTRA_CONTENT = "content";
+    public static final String EXTRA_SUBTEXT = "subtext";
+    public static final String EXTRA_BODY = "body";
+    public static final String EXTRA_ICON = "icon";
+    public static final String EXTRA_SHOW_PAUSE = "showPause";
+    public static final String EXTRA_SHOW_DISCONNECT = "showDisconnect";
+    public static final String EXTRA_STATS = "stats";
 
     private static final String CHANNEL_ID = "obxod-vpn";
     private static final int NOTIFICATION_ID = 0x0B0D;
@@ -61,6 +68,13 @@ public class ObxodVpnService extends VpnService {
     private long down = 0;
     private long speedUp = 0;
     private long speedDown = 0;
+    private String customContent = "";
+    private String customSubtext = "";
+    private String customBody = "";
+    private String iconId = "shield";
+    private boolean showPause = true;
+    private boolean showDisconnect = true;
+    private String statsMask = "state,speed,volume";
     private boolean paused = false;
     /** Время (мс) последнего запроса паузы; 0 — пауза не запрошена. */
     private long pauseRequestedAt = 0;
@@ -272,6 +286,32 @@ public class ObxodVpnService extends VpnService {
                 down = intent.getLongExtra(EXTRA_DOWN, down);
                 speedUp = intent.getLongExtra(EXTRA_SPEED_UP, speedUp);
                 speedDown = intent.getLongExtra(EXTRA_SPEED_DOWN, speedDown);
+                String newContent = intent.getStringExtra(EXTRA_CONTENT);
+                if (newContent != null) {
+                    customContent = newContent;
+                }
+                String newSubtext = intent.getStringExtra(EXTRA_SUBTEXT);
+                if (newSubtext != null) {
+                    customSubtext = newSubtext;
+                }
+                String newBody = intent.getStringExtra(EXTRA_BODY);
+                if (newBody != null) {
+                    customBody = newBody;
+                }
+                String newIcon = intent.getStringExtra(EXTRA_ICON);
+                if (newIcon != null && !newIcon.isEmpty()) {
+                    iconId = newIcon;
+                }
+                if (intent.hasExtra(EXTRA_SHOW_PAUSE)) {
+                    showPause = intent.getIntExtra(EXTRA_SHOW_PAUSE, 1) != 0;
+                }
+                if (intent.hasExtra(EXTRA_SHOW_DISCONNECT)) {
+                    showDisconnect = intent.getIntExtra(EXTRA_SHOW_DISCONNECT, 1) != 0;
+                }
+                String newStats = intent.getStringExtra(EXTRA_STATS);
+                if (newStats != null) {
+                    statsMask = newStats;
+                }
             }
             if (foregroundStarted) {
                 startForegroundNotification();
@@ -436,39 +476,37 @@ public class ObxodVpnService extends VpnService {
                 this, 3, repost,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        // Скорость и объём — разные вещи: счётчики ядра накопительные,
-        // поэтому «загружено/отгружено» показываем как объём, а скорость
-        // отдельной строкой.
-        String speed = "↓ " + formatSpeed(speedDown) + "   ↑ " + formatSpeed(speedUp);
-        String volume = "Загружено " + formatBytes(down) + " · Отгружено " + formatBytes(up);
-        String state;
-        if (stateText != null && !stateText.isEmpty()) {
-            state = stateText;
-        } else if (paused) {
-            state = "Пауза";
-        } else if (tunFd == null) {
-            state = "Отключено";
-        } else {
-            state = "Подключено";
-        }
+        // Текст уведомления полностью задаётся шаблоном дизайна:
+        // никаких автоматических вставок состояния/скорости/объёма.
+        String contentText = customContent != null ? customContent : "";
+        String subText = customSubtext != null ? customSubtext : "";
+        // Развёрнутый вид: весь body с сохранёнными переносами строк.
+        String bigText = (customBody != null && !customBody.isEmpty())
+                ? customBody
+                : contentText;
 
         Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         builder.setContentTitle(title)
-                .setContentText(state + " · " + speed)
-                .setSubText(volume)
-                .setSmallIcon(getApplicationInfo().icon)
+                .setContentText(contentText)
+                .setSubText(subText)
+                .setStyle(new Notification.BigTextStyle().bigText(bigText))
+                .setSmallIcon(iconRes(iconId))
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setContentIntent(pending)
-                .setDeleteIntent(repostPending)
-                .addAction(new Notification.Action.Builder(
-                        null, toggleLabel, pausePending).build())
-                .addAction(new Notification.Action.Builder(
-                        null, "Отключить", stopPending).build());
+                .setDeleteIntent(repostPending);
+        if (showPause) {
+            builder.addAction(new Notification.Action.Builder(
+                    null, toggleLabel, pausePending).build());
+        }
+        if (showDisconnect) {
+            builder.addAction(new Notification.Action.Builder(
+                    null, "Отключить", stopPending).build());
+        }
         // FLAG_NO_CLEAR: уведомление нельзя смахнуть, пока VPN работает.
         builder.setFlag(Notification.FLAG_NO_CLEAR, true);
         Notification notification = builder.build();
@@ -480,6 +518,24 @@ public class ObxodVpnService extends VpnService {
             // для него игнорируется. Повторный notify() возвращает его.
             manager.notify(NOTIFICATION_ID, notification);
         }
+    }
+
+    private int iconRes(String id) {
+        int res = 0;
+        if ("bolt".equals(id)) {
+            res = getResources().getIdentifier("ic_notify_bolt", "drawable", getPackageName());
+        } else if ("globe".equals(id)) {
+            res = getResources().getIdentifier("ic_notify_globe", "drawable", getPackageName());
+        } else if ("lock".equals(id)) {
+            res = getResources().getIdentifier("ic_notify_lock", "drawable", getPackageName());
+        } else if ("cube".equals(id)) {
+            res = getResources().getIdentifier("ic_notify_cube", "drawable", getPackageName());
+        } else if ("rocket".equals(id)) {
+            res = getResources().getIdentifier("ic_notify_rocket", "drawable", getPackageName());
+        } else {
+            res = getResources().getIdentifier("ic_notify_shield", "drawable", getPackageName());
+        }
+        return res != 0 ? res : getApplicationInfo().icon;
     }
 
     private static String formatSpeed(long bytesPerSec) {

@@ -368,6 +368,7 @@ jobs:
           VERSION="${{ needs.version.outputs.new_version }}"
           mkdir -p dist
           tar --exclude='.git' --exclude='build' --exclude='build-bundle' \
+            --exclude='dist' \
             --exclude='cfg/app-config.json' --exclude='cfg/x-ray_conf.json' \
             --exclude='cfg/providers' --exclude='logs' --exclude='bin' --exclude='geo' \
             --exclude='runtime' \

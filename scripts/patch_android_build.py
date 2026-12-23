@@ -225,13 +225,25 @@ def patch_manifest(app_dir: Path) -> None:
         print(f"patched {path}")
 
 
+def _find_app_dir(gradle_root: Path) -> Path:
+    """Ищет директорию приложения с build.gradle внутри gradle-корня."""
+    direct = gradle_root / "build.gradle"
+    if direct.exists():
+        return gradle_root
+    for child in gradle_root.iterdir():
+        if child.is_dir() and (child / "build.gradle").exists():
+            return child
+    return gradle_root
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: patch_android_build.py <gradle-app-dir>", file=sys.stderr)
+        print("usage: patch_android_build.py <gradle-root-dir>", file=sys.stderr)
         return 2
-    app_dir = Path(argv[1])
+    gradle_root = Path(argv[1])
+    app_dir = _find_app_dir(gradle_root)
     if not (app_dir / "build.gradle").exists():
-        print(f"build.gradle не найден в {app_dir}", file=sys.stderr)
+        print(f"build.gradle не найден в {gradle_root}", file=sys.stderr)
         return 1
     patch_build_gradle(app_dir)
     copy_resources(app_dir)

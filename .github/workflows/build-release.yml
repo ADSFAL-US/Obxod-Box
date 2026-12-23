@@ -412,6 +412,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install briefcase==0.4.7
 
+      - name: Write version
+        run: |
+          python scripts/set_version.py "${{ needs.version.outputs.new_version }}"
+          echo "__version__ = \"${{ needs.version.outputs.new_version }}\"" > version.py
+
       - name: Create and build APK
         run: |
           briefcase create android

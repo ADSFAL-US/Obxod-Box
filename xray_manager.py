@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta
+from typing import Any
 from pathlib import Path
 
 import app_paths

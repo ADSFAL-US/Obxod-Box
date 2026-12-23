@@ -22,6 +22,9 @@
     GET  /runtime-config             — эффективный конфиг ядра
     GET  /geo/categories?file=&q=    — категории geosite.dat
     GET  /ui/state                   — состояние UI
+    GET  /notification                — дизайны уведомления, активный, иконки
+    GET  /notification/get?name=      — дизайн + превью
+    GET  /notification/export?name=   — экспорт дизайна
     GET  /access/list                — выданные доступы
 
     POST /files                      — записать файл (JSON валидируется)
@@ -32,6 +35,14 @@
     POST /probe                      — HTTP-запрос с устройства (tun|direct)
     POST /ui/refresh                 — перетолкнуть настройки и пресеты в UI
     POST /ui/eval, /ui/call          — JS в WebView
+    POST /notification/save          — сохранить дизайн уведомления
+    POST /notification/delete        — удалить дизайн
+    POST /notification/select        — выбрать активный дизайн
+    POST /notification/import        — импортировать дизайн
+    POST /notification/preview       — превью дизайна
+    POST /notification/stats         — значения включённых статов Xray
+    POST /iface/import               — импорт конфига интерфейса (content|path)
+    POST /iface/export               — экспорт конфига интерфейса (type,name,path?)
     POST /settings                   — изменить одну настройку
     POST /log                        — маркер в лог приложения
     POST /access/request, /access/revoke
@@ -90,6 +101,19 @@ class DebugHandlers:
     action: Callable[[str, dict], dict]
     probe: Callable[[str, str], dict]
     refresh_ui: Callable[[], dict]
+    # ── дизайны уведомления ──
+    notification_list: Callable[[], dict]
+    notification_get: Callable[[str], dict]
+    notification_save: Callable[[str, dict], dict]
+    notification_delete: Callable[[str], dict]
+    notification_select: Callable[[str], dict]
+    notification_export: Callable[[str], dict]
+    notification_import: Callable[[dict], dict]
+    notification_preview: Callable[[dict | None], dict]
+    notification_stats: Callable[[dict | None], dict]
+    # ── импорт/экспорт конфигов интерфейса ──
+    iface_import: Callable[[str | None, str | None], dict]
+    iface_export: Callable[[str, str, str | None], dict]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -248,6 +272,14 @@ class _Handler(BaseHTTPRequestHandler):
                     "1", "true", "yes",
                 )
                 self._send(200, {"ok": True, "settings": h.settings(include_secrets)})
+            elif parsed.path == "/notification":
+                self._send(200, h.notification_list())
+            elif parsed.path == "/notification/get":
+                name = (query.get("name") or [""])[0]
+                self._send(200, h.notification_get(name))
+            elif parsed.path == "/notification/export":
+                name = (query.get("name") or [""])[0]
+                self._send(200, h.notification_export(name))
             else:
                 self._send(404, {"ok": False, "error": "not found"})
         except Exception as e:
@@ -381,6 +413,63 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, h.probe(url, via))
             elif parsed.path == "/ui/refresh":
                 self._send(200, h.refresh_ui())
+            elif parsed.path == "/notification/save":
+                name = str(body.get("name") or "")
+                design = body.get("design")
+                if not name or not isinstance(design, dict):
+                    self._send(400, {"ok": False, "error": "name and design required"})
+                    return
+                self._send(200, h.notification_save(name, design))
+            elif parsed.path == "/notification/delete":
+                name = str(body.get("name") or "")
+                if not name:
+                    self._send(400, {"ok": False, "error": "name required"})
+                    return
+                self._send(200, h.notification_delete(name))
+            elif parsed.path == "/notification/select":
+                name = str(body.get("name") or "")
+                if not name:
+                    self._send(400, {"ok": False, "error": "name required"})
+                    return
+                self._send(200, h.notification_select(name))
+            elif parsed.path == "/notification/import":
+                design = body.get("design")
+                if not isinstance(design, dict):
+                    self._send(400, {"ok": False, "error": "design object required"})
+                    return
+                self._send(200, h.notification_import(design))
+            elif parsed.path == "/notification/preview":
+                design = body.get("design")
+                if design is not None and not isinstance(design, dict):
+                    self._send(400, {"ok": False, "error": "design must be object"})
+                    return
+                self._send(200, h.notification_preview(design))
+            elif parsed.path == "/notification/stats":
+                design = body.get("design")
+                if design is not None and not isinstance(design, dict):
+                    self._send(400, {"ok": False, "error": "design must be object"})
+                    return
+                self._send(200, h.notification_stats(design))
+            elif parsed.path == "/iface/import":
+                content = body.get("content")
+                path = body.get("path")
+                if content is not None and not isinstance(content, str):
+                    self._send(400, {"ok": False, "error": "content must be string"})
+                    return
+                if content is None and not path:
+                    self._send(400, {"ok": False, "error": "content or path required"})
+                    return
+                self._send(200, h.iface_import(content, str(path) if path else None))
+            elif parsed.path == "/iface/export":
+                kind = str(body.get("type") or "")
+                name = str(body.get("name") or "")
+                if not kind or not name:
+                    self._send(400, {"ok": False, "error": "type and name required"})
+                    return
+                path = body.get("path")
+                self._send(200, h.iface_export(
+                    kind, name, str(path) if path else None
+                ))
             elif parsed.path == "/log":
                 message = str(body.get("message") or "")
                 if message:

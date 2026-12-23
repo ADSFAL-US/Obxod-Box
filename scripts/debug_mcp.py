@@ -331,6 +331,89 @@ def obxod_refresh_ui() -> dict:
 
 
 @server.tool()
+def obxod_notification_list() -> dict:
+    """Дизайны уведомления VPN: список, активный, доступные иконки."""
+    return _request("GET", "/notification")
+
+
+@server.tool()
+def obxod_notification_get(name: str) -> dict:
+    """Получить дизайн уведомления по имени вместе с превью."""
+    return _request("GET", f"/notification/get?name={urllib.parse.quote(name)}")
+
+
+@server.tool()
+def obxod_notification_save(name: str, design: dict) -> dict:
+    """Сохранить дизайн уведомления и сделать его активным."""
+    return _request("POST", "/notification/save", {"name": name, "design": design})
+
+
+@server.tool()
+def obxod_notification_delete(name: str) -> dict:
+    """Удалить дизайн уведомления (базовый default удалить нельзя)."""
+    return _request("POST", "/notification/delete", {"name": name})
+
+
+@server.tool()
+def obxod_notification_select(name: str) -> dict:
+    """Выбрать активный дизайн уведомления."""
+    return _request("POST", "/notification/select", {"name": name})
+
+
+@server.tool()
+def obxod_notification_export(name: str) -> dict:
+    """Экспортировать дизайн уведомления (JSON-объект)."""
+    return _request("GET", f"/notification/export?name={urllib.parse.quote(name)}")
+
+
+@server.tool()
+def obxod_notification_import(design: dict) -> dict:
+    """Импортировать дизайн уведомления (объект с полем name)."""
+    return _request("POST", "/notification/import", {"design": design})
+
+
+@server.tool()
+def obxod_notification_preview(design: dict | None = None) -> dict:
+    """Превью уведомления для переданного дизайна (или базового)."""
+    payload: dict = {}
+    if design is not None:
+        payload["design"] = design
+    return _request("POST", "/notification/preview", payload)
+
+
+@server.tool()
+def obxod_notification_stats(design: dict | None = None) -> dict:
+    """Значения включённых в дизайне статов Xray (для отладки мониторинга)."""
+    payload: dict = {}
+    if design is not None:
+        payload["design"] = design
+    return _request("POST", "/notification/stats", payload)
+
+
+@server.tool()
+def obxod_iface_import(content: str = "", path: str = "") -> dict:
+    """Импортировать конфиг интерфейса (JSON-строка или путь к файлу)."""
+    payload: dict = {}
+    if content:
+        payload["content"] = content
+    if path:
+        payload["path"] = path
+    return _request("POST", "/iface/import", payload)
+
+
+@server.tool()
+def obxod_iface_export(type: str, name: str, path: str = "") -> dict:
+    """Экспортировать конфиг интерфейса (type=notification, name дизайна).
+
+    Если path не задан — вернёт содержимое файла в ответе.
+    """
+    payload: dict = {"type": type, "name": name}
+    if path:
+        payload["path"] = path
+    return _request("POST", "/iface/export", payload)
+
+
+@server.tool()
 def obxod_grants() -> dict:
     """Список выданных доступов."""
     return _request("GET", "/access/list")

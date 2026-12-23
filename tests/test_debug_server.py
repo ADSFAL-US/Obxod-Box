@@ -86,6 +86,17 @@ def _start(app):
         action=lambda action, body: {"ok": True, "action": action},
         probe=lambda url, via: {"ok": True, "via": via, "url": url},
         refresh_ui=lambda: {"ok": True},
+        notification_list=lambda: {"ok": True, "designs": [], "active": "default"},
+        notification_get=lambda name: {"ok": True, "name": name, "design": {}},
+        notification_save=lambda name, design: {"ok": True, "name": name},
+        notification_delete=lambda name: {"ok": True, "name": name, "deleted": True},
+        notification_select=lambda name: {"ok": True, "active": name},
+        notification_export=lambda name: {"ok": True, "name": name, "design": {}},
+        notification_import=lambda design: {"ok": True, "name": design.get("name")},
+        notification_preview=lambda design: {"ok": True, "preview": {}},
+        notification_stats=lambda design: {"ok": True, "enabled": [], "values": {}},
+        iface_import=lambda content, path: {"ok": True, "name": "imp"},
+        iface_export=lambda kind, name, path: {"ok": True, "type": kind, "name": name},
     )
     server = debug_server.DebugServer(0, handlers)
     assert server.start()
@@ -199,6 +210,17 @@ def test_new_endpoints_require_auth():
             ("POST", "/routing/validate"),
             ("POST", "/probe"),
             ("POST", "/ui/refresh"),
+            ("GET", "/notification"),
+            ("GET", "/notification/get?name=default"),
+            ("GET", "/notification/export?name=default"),
+            ("POST", "/notification/save"),
+            ("POST", "/notification/delete"),
+            ("POST", "/notification/select"),
+            ("POST", "/notification/import"),
+            ("POST", "/notification/preview"),
+            ("POST", "/notification/stats"),
+            ("POST", "/iface/import"),
+            ("POST", "/iface/export"),
         ):
             code, _ = _call(port, method, path, {} if method == "POST" else None)
             assert code == 401, (method, path)
@@ -269,6 +291,49 @@ def test_files_and_routing_endpoints_roundtrip():
 
         code, body = _call(port, "POST", "/ui/refresh", {}, headers=_auth_headers())
         assert code == 200 and body["ok"] is True
+
+        code, body = _call(port, "GET", "/notification", headers=_auth_headers())
+        assert code == 200 and body["ok"] is True
+
+        code, body = _call(
+            port, "POST", "/notification/save",
+            {"name": "my", "design": {"title": "{config}"}},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["name"] == "my"
+
+        code, body = _call(
+            port, "POST", "/notification/select", {"name": "my"},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["active"] == "my"
+
+        code, body = _call(
+            port, "POST", "/notification/import",
+            {"design": {"name": "imp", "title": "{config}"}},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["name"] == "imp"
+
+        code, body = _call(
+            port, "POST", "/notification/preview", {"design": {"title": "{config}"}},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["ok"] is True
+
+        code, body = _call(
+            port, "POST", "/iface/import",
+            {"content": '{"type":"notification","name":"x"}'},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["name"] == "imp"
+
+        code, body = _call(
+            port, "POST", "/iface/export",
+            {"type": "notification", "name": "default"},
+            headers=_auth_headers(),
+        )
+        assert code == 200 and body["type"] == "notification"
     finally:
         server.stop()
 

@@ -560,7 +560,7 @@ class ObxodBoxInstaller:
         locations = []
         desktop = os.environ.get("USERPROFILE", "")
         if desktop:
-            locations.append(Path(desktop) / "Obxod-BOX.lnk")
+            locations.append(Path(desktop) / "Desktop" / "Obxod-BOX.lnk")
         programs = os.environ.get("APPDATA", "")
         if programs:
             locations.append(

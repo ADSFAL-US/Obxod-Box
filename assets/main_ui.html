@@ -503,7 +503,11 @@
 
   /* ── Диагностика сети ─────────────────────────────────────────── */
   #diagModal,
-  #proxyWarningModal { z-index: 400; }
+  #proxyWarningModal,
+  #ifaceExportModal,
+  #notifyEditorModal,
+  #notifyCreateModal,
+  #notifyHelpModal { z-index: 500; }
   .diag-content {
     width: clamp(300px, 82vw, 540px);
     max-height: 82vh;
@@ -1117,6 +1121,367 @@
   .settings-page .settings-section { padding: 0; }
   .settings-page .settings-section-title { margin-top: 18px; }
 
+  /* ── Интерфейс: шапка и карточки ──────────────────────────────── */
+  .iface-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .iface-head h3 { margin: 0; }
+  .iface-io {
+    display: flex;
+    gap: 8px;
+  }
+  .iface-io-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid #4a4a4a;
+    background: #333;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .iface-io-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+  .iface-io-btn svg { width: 17px; height: 17px; }
+
+  .iface-card {
+    margin-top: 16px;
+    padding: 14px;
+    border-radius: 14px;
+    background: #333;
+    border: 1px solid #4a4a4a;
+  }
+  .iface-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .iface-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .iface-card-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .iface-card-controls select {
+    flex: 1;
+    min-width: 0;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 8px 10px;
+    font-size: 13px;
+    outline: none;
+    color-scheme: dark;
+  }
+  .iface-card-controls select:focus { border-color: #6c5ce7; }
+  .iface-edit-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .iface-edit-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+  .iface-edit-btn svg { width: 17px; height: 17px; }
+
+  .iface-export-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .iface-export-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .iface-export-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+  }
+  .iface-export-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    color: #e8e8e8;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .iface-export-item:hover { background: #3d3d3d; border-color: #6c5ce7; }
+  .iface-export-item .arrow { color: #8b7cf0; font-size: 13px; }
+
+  /* ── Модалка редактора уведомления ────────────────────────────── */
+  .notify-editor {
+    width: clamp(320px, 86vw, 560px);
+    max-height: 86vh;
+    padding: 0;
+    overflow: hidden;
+  }
+  .notify-editor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid #4a4a4a;
+    flex-shrink: 0;
+  }
+  .notify-editor-head h3 { margin: 0; }
+  .notify-editor-body {
+    overflow-y: auto;
+    padding: 4px 20px 20px;
+  }
+  .notify-editor-body::-webkit-scrollbar { width: 6px; }
+  .notify-editor-body::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+  .notify-editor-body .settings-item select,
+  .notify-editor-body .settings-item input[type="text"] { max-width: 260px; }
+
+  /* ── Превью уведомления ───────────────────────────────────────── */
+  .notify-preview {
+    position: relative;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    background: #1f1f1f;
+    border: 1px solid #3a3a3a;
+    border-radius: 14px;
+    padding: 14px;
+    margin-top: 8px;
+  }
+  .notify-preview-toggle {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, color 0.15s, transform 0.18s;
+  }
+  .notify-preview-toggle:hover { background: #3d3d3d; color: #fff; }
+  .notify-preview.collapsed .notify-preview-toggle { transform: rotate(180deg); }
+  .notify-preview.collapsed .notify-preview-sub,
+  .notify-preview.collapsed .notify-preview-actions { display: none; }
+  .notify-preview-content { white-space: pre-line; }
+  .notify-preview-sub { white-space: pre-line; }
+  .notify-preview-icon {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    background: #2f2f2f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #8b7cf0;
+  }
+  .notify-preview-icon svg { width: 22px; height: 22px; fill: currentColor; }
+  .notify-preview-body { flex: 1; min-width: 0; }
+  .notify-preview-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #fff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notify-preview-content {
+    font-size: 12.5px;
+    color: #cfcfcf;
+    margin-top: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: pre-line;
+  }
+  .notify-preview.collapsed .notify-preview-content {
+    white-space: nowrap;
+  }
+  .notify-preview-sub {
+    font-size: 11.5px;
+    color: #8a8a8a;
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notify-preview-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .notify-preview-action {
+    padding: 5px 12px;
+    border-radius: 8px;
+    background: #333;
+    color: #ddd;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  /* ── Выбор иконки ─────────────────────────────────────────────── */
+  .notify-icons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .notify-icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid #4a4a4a;
+    background: #333;
+    color: #bbb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+  }
+  .notify-icon-btn:hover { background: #3d3d3d; color: #fff; }
+  .notify-icon-btn.active {
+    border-color: #6c5ce7;
+    background: #3a3550;
+    color: #fff;
+  }
+  .notify-icon-btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+  .notify-body-item { align-items: flex-start; }
+  .notify-body-item textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 84px;
+    resize: vertical;
+    background: #2d2d2d;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 8px 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    outline: none;
+    font-family: inherit;
+  }
+  .notify-body-item textarea:focus { border-color: #6c5ce7; }
+  .notify-help-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1px solid #4a4a4a;
+    background: #2d2d2d;
+    color: #bbb;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .notify-help-btn:hover { background: #3d3d3d; border-color: #6c5ce7; color: #fff; }
+
+  .notify-stats { display: flex; flex-direction: column; gap: 2px; }
+  .notify-stat-group {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+    margin: 10px 0 2px;
+  }
+  .notify-stat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid #383838;
+    font-size: 13px;
+    color: #ddd;
+  }
+  .notify-stat-row:last-child { border-bottom: none; }
+  .notify-stat-info { flex: 1; min-width: 0; }
+  .notify-stat-label { color: #e8e8e8; }
+  .notify-stat-desc { font-size: 11px; color: #888; line-height: 1.35; margin-top: 2px; }
+
+  .notify-help { width: clamp(320px, 86vw, 560px); max-height: 86vh; padding: 0; overflow: hidden; }
+  .notify-help-body { overflow-y: auto; padding: 12px 20px 20px; }
+  .notify-help-body::-webkit-scrollbar { width: 6px; }
+  .notify-help-body::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+  .notify-help-group {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #6c5ce7;
+    margin: 14px 0 4px;
+  }
+  .notify-help-row {
+    display: flex;
+    gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid #383838;
+    font-size: 12.5px;
+  }
+  .notify-help-row:last-child { border-bottom: none; }
+  .notify-help-code {
+    flex-shrink: 0;
+    min-width: 120px;
+    color: #8b7cf0;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+  }
+  .notify-help-desc { color: #bbb; line-height: 1.4; }
+  .notify-export-text {
+    width: 100%;
+    min-height: 180px;
+    resize: vertical;
+    background: #2d2d2d;
+    border: 1px solid #555;
+    border-radius: 8px;
+    color: #e8e8e8;
+    padding: 10px 12px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    outline: none;
+    box-sizing: border-box;
+  }
+  .notify-export-text:focus { border-color: #6c5ce7; }
+
   .settings-full .settings-item { padding: 12px 0; }
   .settings-full .settings-item select,
   .settings-full .settings-item input[type="text"] { max-width: 260px; }
@@ -1432,6 +1797,120 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="ifaceExportModal">
+    <div class="modal-content">
+      <h3>Экспорт конфига</h3>
+      <div class="iface-export-list" id="ifaceExportList"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeIfaceExport()">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyCreateModal">
+    <div class="modal-content">
+      <h3>Новый дизайн</h3>
+      <input type="text" id="notifyCreateName" maxlength="64" placeholder="Название дизайна">
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeNotifyCreate()">Отмена</button>
+        <button class="btn-submit" onclick="submitNotifyCreate()">Создать</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyEditorModal">
+    <div class="modal-content notify-editor">
+      <div class="notify-editor-head">
+        <h3>Дизайн уведомления</h3>
+        <span class="settings-close" onclick="closeNotifyEditor()">×</span>
+      </div>
+      <div class="notify-editor-body">
+        <div class="settings-section">
+          <div class="settings-section-title">Превью</div>
+          <div class="notify-preview" data-notify-preview>
+            <div class="notify-preview-icon" data-notify-icon></div>
+            <div class="notify-preview-body">
+              <div class="notify-preview-title" data-notify-title>Obxod-BOX</div>
+              <div class="notify-preview-content" data-notify-content></div>
+              <div class="notify-preview-sub" data-notify-sub></div>
+              <div class="notify-preview-actions" data-notify-actions></div>
+            </div>
+            <button type="button" class="notify-preview-toggle" onclick="toggleNotifyPreview()" title="Свернуть / развернуть">▾</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Сохранение</div>
+          <div class="settings-item">
+            <label for="notifyDesignName">Имя дизайна</label>
+            <input type="text" id="notifyDesignName" maxlength="64" placeholder="my-design">
+          </div>
+          <div class="settings-actions">
+            <button type="button" class="btn-submit" onclick="notifyDesignSave()">Сохранить</button>
+            <button type="button" class="btn-cancel" onclick="notifyDesignDelete()">Удалить</button>
+          </div>
+          <div class="settings-hint" id="notifyDesignHint"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Иконка</div>
+          <div class="notify-icons" id="notifyIcons"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Заголовок</div>
+          <div class="settings-item">
+            <label for="notifyTitle">Шаблон title</label>
+            <input type="text" id="notifyTitle" maxlength="200" placeholder="{config} · {total}">
+            <button type="button" class="notify-help-btn" onclick="openNotifyHelp()" title="Что можно вставить">?</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Тело уведомления</div>
+          <div class="settings-item notify-body-item">
+            <label for="notifyBody">Шаблон тела</label>
+            <textarea id="notifyBody" maxlength="1000" rows="4" placeholder="{state} · {speed}"></textarea>
+            <button type="button" class="notify-help-btn" onclick="openNotifyHelp()" title="Что можно вставить">?</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Кнопки</div>
+          <div class="settings-item">
+            <label for="notifyShowPause">Кнопка паузы / отключения</label>
+            <label class="switch">
+              <input type="checkbox" id="notifyShowPause">
+              <span></span>
+            </label>
+          </div>
+          <div class="settings-item">
+            <label for="notifyShowDisconnect">Кнопка «Отключить»</label>
+            <label class="switch">
+              <input type="checkbox" id="notifyShowDisconnect">
+              <span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Мониторинг</div>
+          <div class="notify-stats" id="notifyStats"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="notifyHelpModal">
+    <div class="modal-content notify-help">
+      <div class="notify-editor-head">
+        <h3>Плейсхолдеры шаблона</h3>
+        <span class="settings-close" onclick="closeNotifyHelp()">×</span>
+      </div>
+      <div class="notify-help-body" id="notifyHelpBody"></div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="coreChoiceModal">
     <div class="modal-content">
       <h3>Обновление ядра</h3>
@@ -1536,6 +2015,7 @@
         </div>
         <div class="settings-tab normal active" data-tab="client">Клиент</div>
         <div class="settings-tab normal" data-tab="routing">Маршрутизация</div>
+        <div class="settings-tab normal" data-tab="interface">Интерфейс</div>
         <div class="settings-rail-sep"></div>
         <div class="settings-tab advanced" data-tab="proxy">Прокси</div>
         <div class="settings-tab advanced" data-tab="ping">Пинг</div>
@@ -1672,6 +2152,50 @@
 
             <div class="settings-hint" id="routingSetHint">
               Выберите набор правил, чтобы направлять трафик по гео-признакам.
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-page" data-page="interface">
+          <div class="iface-head">
+            <h3>Интерфейс</h3>
+            <div class="iface-io">
+              <button type="button" class="iface-io-btn" onclick="ifaceImport()" title="Импорт конфига">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 4v14"/><path d="M6 12l6 6 6-6"/>
+                </svg>
+              </button>
+              <button type="button" class="iface-io-btn" onclick="ifaceExportOpen()" title="Экспорт конфига">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20V6"/><path d="M6 12l6-6 6 6"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="iface-card">
+            <div class="iface-card-head">
+              <span class="iface-card-title">Уведомление</span>
+            </div>
+            <div class="notify-preview" data-notify-preview>
+              <div class="notify-preview-icon" data-notify-icon></div>
+              <div class="notify-preview-body">
+                <div class="notify-preview-title" data-notify-title>Obxod-BOX</div>
+                <div class="notify-preview-content" data-notify-content></div>
+                <div class="notify-preview-sub" data-notify-sub></div>
+                <div class="notify-preview-actions" data-notify-actions></div>
+              </div>
+            </div>
+            <div class="iface-card-controls">
+              <select id="notifyDesignSelect"></select>
+              <button type="button" class="iface-edit-btn" onclick="openNotifyEditor()" title="Редактировать">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+                </svg>
+              </button>
             </div>
           </div>
         </div>
@@ -2865,10 +3389,12 @@
     // закрывает их, а не приложение.
     function reportSettingsState() {
       const root = document.getElementById('settingsRoot');
+      const activeTab = document.querySelector('.settings-tab.active');
       sendToPython({
         action: 'settings_state',
         open: !!(root && root.classList.contains('open')),
         full: !!(root && root.classList.contains('full')),
+        tab: activeTab ? activeTab.dataset.tab : '',
       });
     }
 
@@ -3029,10 +3555,23 @@
       });
       const content = document.getElementById('settingsContent');
       if (content) content.scrollTop = 0;
+      reportSettingsState();
     }
 
     document.querySelectorAll('.settings-tab').forEach(tab => {
       tab.addEventListener('click', () => selectSettingsTab(tab.dataset.tab));
+    });
+
+    document.querySelectorAll('.sub-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const name = tab.dataset.subtab;
+        document.querySelectorAll('.sub-tab').forEach(t => {
+          t.classList.toggle('active', t.dataset.subtab === name);
+        });
+        document.querySelectorAll('.sub-page').forEach(p => {
+          p.classList.toggle('active', p.dataset.subpage === name);
+        });
+      });
     });
 
     function sendSetting(key, value) {
@@ -3384,6 +3923,26 @@
         closeImportModal();
         return true;
       }
+      const ifaceExport = document.getElementById('ifaceExportModal');
+      if (ifaceExport && getComputedStyle(ifaceExport).display !== 'none') {
+        closeIfaceExport();
+        return true;
+      }
+      const notifyEditor = document.getElementById('notifyEditorModal');
+      if (notifyEditor && getComputedStyle(notifyEditor).display !== 'none') {
+        closeNotifyEditor();
+        return true;
+      }
+      const notifyCreate = document.getElementById('notifyCreateModal');
+      if (notifyCreate && getComputedStyle(notifyCreate).display !== 'none') {
+        closeNotifyCreate();
+        return true;
+      }
+      const notifyHelp = document.getElementById('notifyHelpModal');
+      if (notifyHelp && getComputedStyle(notifyHelp).display !== 'none') {
+        closeNotifyHelp();
+        return true;
+      }
       return false;
     };
 
@@ -3398,6 +3957,423 @@
       closeProxyWarning();
       sendToPython({ action: "toggle_connection", force_insecure: true });
     }
+
+    // ── Дизайны уведомления VPN ─────────────────────────────────────
+    let notifyIcons = [];
+    let notifyDesigns = [];
+    let notifyStatsCatalog = [];
+    let notifyActiveName = 'default';
+    let notifyPreviewCollapsed = false;
+    let notifyCurrent = {
+      version: 1, name: 'default', title: '{config} · {total}',
+      body: '{state} · {speed}\n{volume}',
+      icon: 'shield', show_pause: true, show_disconnect: true,
+      stats: { state: true, speed: true, volume: true },
+    };
+
+    function notifyIconSvg(id) {
+      const item = notifyIcons.find(i => i.id === id) || notifyIcons[0];
+      if (!item) return '';
+      return '<svg viewBox="0 0 24 24"><path d="' + item.svg + '"/></svg>';
+    }
+
+    function formatNotifyBytes(value) {
+      let n = Math.max(0, Number(value) || 0);
+      if (n < 1024) return Math.round(n) + ' B';
+      const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
+      for (let i = 0; i < units.length; i++) {
+        n /= 1024;
+        if (n < 1024) return n.toFixed(1) + ' ' + units[i];
+      }
+      return (n / 1024).toFixed(1) + ' ПБ';
+    }
+
+    function notifyStatEnabled(id) {
+      return !!(notifyCurrent.stats && notifyCurrent.stats[id]);
+    }
+
+    function renderNotifyPreview() {
+      const d = notifyCurrent;
+      const configName = '🇩🇪 STABLE';
+      const state = 'Подключено';
+      const speedDown = formatNotifyBytes(1250000) + '/с';
+      const speedUp = formatNotifyBytes(120000) + '/с';
+      const speed = '↓ ' + speedDown + '   ↑ ' + speedUp;
+      const down = formatNotifyBytes(128000000);
+      const up = formatNotifyBytes(12000000);
+      const total = formatNotifyBytes(140000000);
+      const volume = 'Загружено ' + down + ' · Отгружено ' + up;
+      const values = {
+        config: configName, note: configName, state: state,
+        speed: speed, speed_down: speedDown, speed_up: speedUp,
+        down: down, up: up, total: total, volume: volume,
+        inbound_up: formatNotifyBytes(12000000),
+        inbound_down: formatNotifyBytes(128000000),
+        proxy_up: formatNotifyBytes(4000000),
+        proxy_down: formatNotifyBytes(32000000),
+        outbound_up: formatNotifyBytes(16000000),
+        outbound_down: formatNotifyBytes(160000000),
+        user_up: formatNotifyBytes(12000000),
+        user_down: formatNotifyBytes(128000000),
+        online_users: '1',
+        system: 'CPU 2% · RAM 48 МБ',
+      };
+      // Выключенные статы не подставляются.
+      (notifyStatsCatalog || []).forEach(item => {
+        if (!notifyStatEnabled(item.id)) {
+          (item.placeholders || []).forEach(ph => { values[ph] = ''; });
+        }
+      });
+      const renderTpl = (tpl) => {
+        let out = String(tpl || '');
+        Object.keys(values).forEach(k => {
+          out = out.split('{' + k + '}').join(values[k]);
+        });
+        return out;
+      };
+      let title = renderTpl(d.title);
+      if (!title) title = configName;
+      const body = renderTpl(d.body);
+      const lines = body.split('\n').map(s => s.trim()).filter(Boolean);
+      const content = lines[0] || '';
+
+      document.querySelectorAll('[data-notify-preview]').forEach(preview => {
+        preview.classList.toggle('collapsed', notifyPreviewCollapsed);
+        const iconEl = preview.querySelector('[data-notify-icon]');
+        if (iconEl) iconEl.innerHTML = notifyIconSvg(d.icon);
+        const titleEl = preview.querySelector('[data-notify-title]');
+        if (titleEl) titleEl.textContent = title;
+        const contentEl = preview.querySelector('[data-notify-content]');
+        if (contentEl) {
+          contentEl.textContent = notifyPreviewCollapsed ? content : body;
+        }
+        const subEl = preview.querySelector('[data-notify-sub]');
+        if (subEl) subEl.textContent = '';
+
+        const actionsEl = preview.querySelector('[data-notify-actions]');
+        if (actionsEl) {
+          actionsEl.innerHTML = '';
+          if (d.show_pause) {
+            const b = document.createElement('span');
+            b.className = 'notify-preview-action';
+            b.textContent = 'Пауза';
+            actionsEl.appendChild(b);
+          }
+          if (d.show_disconnect) {
+            const b = document.createElement('span');
+            b.className = 'notify-preview-action';
+            b.textContent = 'Отключить';
+            actionsEl.appendChild(b);
+          }
+        }
+      });
+    }
+
+    function toggleNotifyPreview() {
+      notifyPreviewCollapsed = !notifyPreviewCollapsed;
+      renderNotifyPreview();
+    }
+
+    function openNotifyHelp() {
+      const body = document.getElementById('notifyHelpBody');
+      if (body) {
+        body.innerHTML = '';
+        const groups = {};
+        (notifyStatsCatalog || []).forEach(item => {
+          const g = item.group || 'Прочее';
+          (groups[g] = groups[g] || []).push(item);
+        });
+        Object.keys(groups).forEach(group => {
+          const title = document.createElement('div');
+          title.className = 'notify-help-group';
+          title.textContent = group;
+          body.appendChild(title);
+          groups[group].forEach(item => {
+            (item.placeholders || []).forEach(ph => {
+              const row = document.createElement('div');
+              row.className = 'notify-help-row';
+              const code = document.createElement('div');
+              code.className = 'notify-help-code';
+              code.textContent = '{' + ph + '}';
+              const desc = document.createElement('div');
+              desc.className = 'notify-help-desc';
+              desc.textContent = item.label + ' — ' + item.description;
+              row.appendChild(code);
+              row.appendChild(desc);
+              body.appendChild(row);
+            });
+          });
+        });
+      }
+      const modal = document.getElementById('notifyHelpModal');
+      if (modal) modal.style.display = 'flex';
+    }
+
+    function closeNotifyHelp() {
+      const modal = document.getElementById('notifyHelpModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function openNotifyEditor() {
+      const modal = document.getElementById('notifyEditorModal');
+      if (modal) modal.style.display = 'flex';
+      renderNotifyIcons();
+      renderNotifyStats();
+      renderNotifyPreview();
+    }
+
+    function closeNotifyEditor() {
+      const modal = document.getElementById('notifyEditorModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function renderNotifyIcons() {
+      const root = document.getElementById('notifyIcons');
+      if (!root) return;
+      root.innerHTML = '';
+      notifyIcons.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'notify-icon-btn' + (notifyCurrent.icon === item.id ? ' active' : '');
+        btn.title = item.label || item.id;
+        btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + item.svg + '"/></svg>';
+        btn.addEventListener('click', () => {
+          notifyCurrent.icon = item.id;
+          renderNotifyIcons();
+          renderNotifyPreview();
+        });
+        root.appendChild(btn);
+      });
+    }
+
+    function renderNotifyStats() {
+      const root = document.getElementById('notifyStats');
+      if (!root) return;
+      root.innerHTML = '';
+      const groups = {};
+      (notifyStatsCatalog || []).forEach(item => {
+        const g = item.group || 'Прочее';
+        (groups[g] = groups[g] || []).push(item);
+      });
+      Object.keys(groups).forEach(group => {
+        const title = document.createElement('div');
+        title.className = 'notify-stat-group';
+        title.textContent = group;
+        root.appendChild(title);
+        groups[group].forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'notify-stat-row';
+          const info = document.createElement('div');
+          info.className = 'notify-stat-info';
+          const label = document.createElement('div');
+          label.className = 'notify-stat-label';
+          label.textContent = item.label;
+          const desc = document.createElement('div');
+          desc.className = 'notify-stat-desc';
+          desc.textContent = item.description;
+          info.appendChild(label);
+          info.appendChild(desc);
+          const sw = document.createElement('label');
+          sw.className = 'switch';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = notifyStatEnabled(item.id);
+          input.addEventListener('change', () => {
+            notifyCurrent.stats[item.id] = input.checked;
+            renderNotifyPreview();
+          });
+          const span = document.createElement('span');
+          sw.appendChild(input);
+          sw.appendChild(span);
+          row.appendChild(info);
+          row.appendChild(sw);
+          root.appendChild(row);
+        });
+      });
+    }
+
+    function renderNotifyDesigns() {
+      const select = document.getElementById('notifyDesignSelect');
+      if (!select) return;
+      select.innerHTML = '';
+      notifyDesigns.forEach(d => {
+        const o = document.createElement('option');
+        o.value = d.name;
+        o.textContent = d.name;
+        select.appendChild(o);
+      });
+      const createOpt = document.createElement('option');
+      createOpt.value = '__create__';
+      createOpt.textContent = '+ Создать новый';
+      select.appendChild(createOpt);
+      select.value = notifyActiveName || 'default';
+    }
+
+    function openNotifyCreate() {
+      const input = document.getElementById('notifyCreateName');
+      if (input) input.value = '';
+      const modal = document.getElementById('notifyCreateModal');
+      if (modal) modal.style.display = 'flex';
+      if (input) input.focus();
+    }
+
+    function closeNotifyCreate() {
+      const modal = document.getElementById('notifyCreateModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    function submitNotifyCreate() {
+      const input = document.getElementById('notifyCreateName');
+      const name = (input && input.value || '').trim();
+      if (!name) return;
+      closeNotifyCreate();
+      const design = Object.assign({}, notifyCurrent, { name: name });
+      sendToPython({ action: 'notification_design_save', name: name, design: design });
+      // Сразу открываем редактор нового дизайна.
+      notifyCurrent = Object.assign({}, notifyCurrent, design);
+      const nameEl = document.getElementById('notifyDesignName');
+      if (nameEl) nameEl.value = name;
+      openNotifyEditor();
+    }
+
+    (function bindNotifyDesignSelect() {
+      const select = document.getElementById('notifyDesignSelect');
+      if (!select) return;
+      select.addEventListener('change', () => {
+        if (!select.value) return;
+        if (select.value === '__create__') {
+          select.value = notifyActiveName || 'default';
+          openNotifyCreate();
+          return;
+        }
+        sendToPython({ action: 'notification_design_select', name: select.value });
+      });
+    })();
+
+    function applyNotifyDesignToControls(design) {
+      notifyCurrent = Object.assign({}, notifyCurrent, design || {});
+      const stats = {};
+      (notifyStatsCatalog || []).forEach(item => {
+        stats[item.id] = !!(design && design.stats && design.stats[item.id]);
+      });
+      notifyCurrent.stats = stats;
+      const titleEl = document.getElementById('notifyTitle');
+      if (titleEl) titleEl.value = notifyCurrent.title || '';
+      const bodyEl = document.getElementById('notifyBody');
+      if (bodyEl) bodyEl.value = notifyCurrent.body || '';
+      const pauseEl = document.getElementById('notifyShowPause');
+      if (pauseEl) pauseEl.checked = notifyCurrent.show_pause !== false;
+      const discEl = document.getElementById('notifyShowDisconnect');
+      if (discEl) discEl.checked = notifyCurrent.show_disconnect !== false;
+      const nameEl = document.getElementById('notifyDesignName');
+      if (nameEl) nameEl.value = notifyCurrent.name || '';
+      renderNotifyIcons();
+      renderNotifyStats();
+      renderNotifyPreview();
+    }
+
+    function notifyDesignDelete() {
+      const name = notifyCurrent.name || notifyActiveName || 'default';
+      if (name === 'default') {
+        const hint = document.getElementById('notifyDesignHint');
+        if (hint) hint.textContent = 'Базовый дизайн удалить нельзя.';
+        return;
+      }
+      sendToPython({ action: 'notification_design_delete', name: name });
+      closeNotifyEditor();
+    }
+
+    function notifyDesignSave() {
+      const nameEl = document.getElementById('notifyDesignName');
+      const name = (nameEl && nameEl.value || '').trim();
+      if (!name) {
+        const hint = document.getElementById('notifyDesignHint');
+        if (hint) hint.textContent = 'Укажите имя дизайна.';
+        return;
+      }
+      const design = Object.assign({}, notifyCurrent, { name: name });
+      sendToPython({ action: 'notification_design_save', name: name, design: design });
+      closeNotifyEditor();
+    }
+
+    // ── Импорт / экспорт конфигов интерфейса ────────────────────────
+    function ifaceImport() {
+      sendToPython({ action: 'iface_import' });
+    }
+
+    function ifaceExportOpen() {
+      const list = document.getElementById('ifaceExportList');
+      if (list) {
+        list.innerHTML = '';
+        const group = document.createElement('div');
+        group.className = 'iface-export-group';
+        const label = document.createElement('div');
+        label.className = 'iface-export-label';
+        label.textContent = 'Уведомление';
+        group.appendChild(label);
+        notifyDesigns.forEach(d => {
+          const item = document.createElement('div');
+          item.className = 'iface-export-item';
+          item.innerHTML = '<span></span><span class="arrow">→</span>';
+          item.firstChild.textContent = d.name;
+          item.addEventListener('click', () => {
+            closeIfaceExport();
+            sendToPython({ action: 'iface_export', type: 'notification', name: d.name });
+          });
+          group.appendChild(item);
+        });
+        list.appendChild(group);
+      }
+      const modal = document.getElementById('ifaceExportModal');
+      if (modal) modal.style.display = 'flex';
+    }
+
+    function closeIfaceExport() {
+      const modal = document.getElementById('ifaceExportModal');
+      if (modal) modal.style.display = 'none';
+    }
+
+    (function bindNotifyControls() {
+      const titleEl = document.getElementById('notifyTitle');
+      if (titleEl) {
+        titleEl.addEventListener('input', () => {
+          notifyCurrent.title = titleEl.value;
+          renderNotifyPreview();
+        });
+      }
+      const bodyEl = document.getElementById('notifyBody');
+      if (bodyEl) {
+        bodyEl.addEventListener('input', () => {
+          notifyCurrent.body = bodyEl.value;
+          renderNotifyPreview();
+        });
+      }
+      const bindToggle = (id, apply) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', () => {
+          apply(el.checked);
+          renderNotifyPreview();
+        });
+      };
+      bindToggle('notifyShowPause', v => { notifyCurrent.show_pause = v; });
+      bindToggle('notifyShowDisconnect', v => { notifyCurrent.show_disconnect = v; });
+    })();
+
+    window.setNotificationDesigns = function(designs, active, icons, statsCatalog) {
+      notifyIcons = Array.isArray(icons) ? icons : [];
+      notifyDesigns = Array.isArray(designs) ? designs : [];
+      if (Array.isArray(statsCatalog)) notifyStatsCatalog = statsCatalog;
+      notifyActiveName = active || 'default';
+      renderNotifyDesigns();
+      const current = notifyDesigns.find(d => d.name === notifyActiveName) || notifyDesigns[0];
+      if (current) applyNotifyDesignToControls(current);
+      else {
+        renderNotifyIcons();
+        renderNotifyStats();
+        renderNotifyPreview();
+      }
+    };
 
     window.setRoutingSets = function(sets, active) {
       ['qRoutingSet', 'setRoutingSet'].forEach(id => {
@@ -3457,6 +4433,14 @@
       applySettingValue('ping_on_startup',                 cfg.ping_on_startup === true);
       applySettingValue('ping_after_subscription_update',  cfg.ping_after_subscription_update === true);
       applySettingValue('routing_enabled',                 cfg.routing_enabled !== false);
+      if (Array.isArray(cfg.notification_designs)) {
+        window.setNotificationDesigns(
+          cfg.notification_designs,
+          cfg.notification_design || 'default',
+          cfg.notification_icons || [],
+          cfg.notification_stats_catalog || []
+        );
+      }
       applySettingValue('debug_enabled',                   cfg.debug_enabled !== false);
       applySettingValue('debug_port',                      cfg.debug_port ?? 2831);
       updateMcpDetailsVisibility(cfg.debug_enabled !== false);

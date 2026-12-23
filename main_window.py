@@ -24,6 +24,8 @@ import android_back
 import android_shake
 import android_vpn
 import debug_server
+import iface_io
+import notification_design
 from config import VALID_MODES
 from network_diagnostics import disable_interface, kill_process, run_diagnostics
 from network_watcher import NetworkEvent, NetworkState, NetworkWatcher, _probe_network
@@ -243,6 +245,7 @@ class MainWindow:
         self._last_diagnostics: dict = {}
         self._vpn_notify_task: asyncio.Task | None = None
         self._settings_open = False
+        self._settings_tab = ""
         self._debug_server: debug_server.DebugServer | None = None
         self._debug_pending: dict[str, dict] = {}
         self._debug_grants: list[dict] = []
@@ -330,6 +333,11 @@ class MainWindow:
             "ping_on_startup": lambda v: isinstance(v, bool),
             "ping_after_subscription_update": lambda v: isinstance(v, bool),
             "routing_enabled": lambda v: isinstance(v, bool),
+            "notification_design": lambda v: (
+                isinstance(v, str)
+                and 0 < len(v) <= 64
+                and "/" not in v and "\\" not in v and ".." not in v
+            ),
             "debug_enabled": lambda v: isinstance(v, bool),
             "debug_port": lambda v: isinstance(v, int) and 1024 <= v <= 65535,
         }
@@ -553,12 +561,13 @@ class MainWindow:
         )
 
     async def _secure_window_loop(self) -> None:
-        """FLAG_SECURE, пока открыты настройки MCP или окно подтверждения.
+        """FLAG_SECURE только там, где это действительно нужно.
 
-        Агент с доступом к WebView не должен иметь возможности подсмотреть
-        или сам ввести код/подтвердить доступ: окно с промптом закрывается
-        от скриншотов и записи экрана, а при выключенном экране промпт
-        не показывается вовсе.
+        Защищаем от скриншотов/записи экрана:
+        - окно подтверждения доступа/сессии MCP (ввод кода);
+        - вкладку «Прокси» в настройках (там видны логин/пароль прокси).
+        В остальных местах защита не включается, чтобы приложение можно
+        было смотреть и транслировать.
         """
         from platform_info import is_mobile
 
@@ -567,8 +576,10 @@ class MainWindow:
         last: bool | None = None
         try:
             while True:
-                secure = bool(self._settings_open) or bool(self._debug_pending) or bool(
-                    self._debug_session_pending
+                secure = (
+                    bool(self._debug_pending)
+                    or bool(self._debug_session_pending)
+                    or (self._settings_open and self._settings_tab == "proxy")
                 )
                 if secure != last:
                     android_vpn.set_secure(secure)
@@ -622,6 +633,17 @@ class MainWindow:
             action=self._debug_action,
             probe=self._debug_probe,
             refresh_ui=self._debug_refresh_ui,
+            notification_list=self._debug_notification_list,
+            notification_get=self._debug_notification_get,
+            notification_save=self._debug_notification_save,
+            notification_delete=self._debug_notification_delete,
+            notification_select=self._debug_notification_select,
+            notification_export=self._debug_notification_export,
+            notification_import=self._debug_notification_import,
+            notification_preview=self._debug_notification_preview,
+            notification_stats=self._debug_notification_stats,
+            iface_import=self._debug_iface_import,
+            iface_export=self._debug_iface_export,
         )
         server = debug_server.DebugServer(port, handlers)
         if server.start():
@@ -1028,6 +1050,140 @@ class MainWindow:
         self._debug_run_coro(self._push_settings(), timeout=20.0)
         self._debug_run_coro(self._push_routing_sets(), timeout=20.0)
         return {"ok": True, "refreshed": ["settings", "routing"]}
+
+    # ------------------------------------------------------------------
+    # Debug: дизайны уведомления
+    # ------------------------------------------------------------------
+    def _debug_notification_list(self) -> dict:
+        return {
+            "ok": True,
+            "dir": str(notification_design.designs_dir()),
+            "active": notification_design.active_name(self.config),
+            "icons": notification_design.ICONS,
+            "stats_catalog": notification_design.xray_stats.STATS_CATALOG,
+            "designs": notification_design.list_designs(),
+        }
+
+    def _debug_notification_get(self, name: str) -> dict:
+        design = notification_design.read_design(name)
+        return {
+            "ok": True,
+            "name": design["name"],
+            "design": design,
+            "preview": notification_design.sample_preview(design),
+        }
+
+    def _debug_notification_save(self, name: str, design: dict) -> dict:
+        saved = notification_design.save_design(name, design)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {
+            "ok": True,
+            "name": saved["name"],
+            "design": saved,
+            "preview": notification_design.sample_preview(saved),
+        }
+
+    def _debug_notification_delete(self, name: str) -> dict:
+        deleted = notification_design.delete_design(name)
+        if self.config.get("notification_design") == name:
+            self.config.set("notification_design", notification_design.DEFAULT_NAME)
+            self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "name": name, "deleted": bool(deleted)}
+
+    def _debug_notification_select(self, name: str) -> dict:
+        safe = notification_design.safe_name(name)
+        if not notification_design.design_path(safe).is_file():
+            raise FileNotFoundError(f"нет такого дизайна: {name}")
+        self.config.set("notification_design", safe)
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "active": safe}
+
+    def _debug_notification_export(self, name: str) -> dict:
+        design = notification_design.read_design(name)
+        return {"ok": True, "name": design["name"], "design": design}
+
+    def _debug_notification_import(self, design: dict) -> dict:
+        if not isinstance(design, dict):
+            raise ValueError("design должен быть объектом")
+        name = str(design.get("name") or "").strip()
+        if not name:
+            raise ValueError("в дизайне нет поля name")
+        saved = notification_design.save_design(name, design)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {
+            "ok": True,
+            "name": saved["name"],
+            "design": saved,
+            "preview": notification_design.sample_preview(saved),
+        }
+
+    def _debug_notification_preview(self, design: dict | None) -> dict:
+        return {
+            "ok": True,
+            "preview": notification_design.sample_preview(design),
+        }
+
+    def _debug_notification_stats(self, design: dict | None) -> dict:
+        enabled = notification_design.xray_stats.enabled_ids(
+            (design or {}).get("stats")
+        )
+        return {
+            "ok": True,
+            "enabled": enabled,
+            "values": self.xray_manager.query_stats(enabled),
+        }
+
+    def _debug_iface_import(self, content: str | None, path: str | None) -> dict:
+        if content is None:
+            if not path:
+                raise ValueError("нужен content или path")
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            raise ValueError("ожидается JSON-объект")
+        kind = str(data.get("type") or "").strip()
+        if kind != "notification":
+            raise ValueError("неизвестный тип конфига")
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise ValueError("в конфиге нет поля name")
+        saved = notification_design.save_design(name, data)
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        self._debug_run_coro(self._push_settings(), timeout=15.0)
+        return {"ok": True, "type": kind, "name": saved["name"], "design": saved}
+
+    def _debug_iface_export(
+        self, kind: str, name: str, path: str | None
+    ) -> dict:
+        if str(kind or "") != "notification":
+            raise ValueError("неизвестный тип конфига")
+        design = notification_design.read_design(name)
+        payload = json.dumps(design, ensure_ascii=False, indent=2) + "\n"
+        if path:
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(payload, encoding="utf-8")
+            return {
+                "ok": True,
+                "type": kind,
+                "name": design["name"],
+                "path": str(target),
+                "size": target.stat().st_size,
+            }
+        return {
+            "ok": True,
+            "type": kind,
+            "name": design["name"],
+            "filename": f"notify-design-{design['name']}.json",
+            "content": payload,
+        }
 
     def _debug_log(self, message: str) -> None:
         logger.info("MCP: %s", message)
@@ -2270,6 +2426,22 @@ class MainWindow:
             asyncio.create_task(
                 self._handle_update_setting(msg.get("key"), msg.get("value"))
             )
+        elif action == "notification_design_save":
+            asyncio.create_task(self._handle_notification_design_save(msg))
+        elif action == "notification_design_delete":
+            asyncio.create_task(
+                self._handle_notification_design_delete(msg.get("name"))
+            )
+        elif action == "notification_design_select":
+            asyncio.create_task(
+                self._handle_notification_design_select(msg.get("name"))
+            )
+        elif action == "iface_import":
+            asyncio.create_task(self._handle_iface_import())
+        elif action == "iface_export":
+            asyncio.create_task(
+                self._handle_iface_export(msg.get("type"), msg.get("name"))
+            )
         elif action == "ping_all":
             asyncio.create_task(self._handle_ping_all())
         elif action == "run_diagnostics":
@@ -2310,6 +2482,7 @@ class MainWindow:
             asyncio.create_task(self._handle_restart_app())
         elif action == "settings_state":
             self._settings_open = bool(msg.get("open"))
+            self._settings_tab = str(msg.get("tab") or "")
         elif action == "debug_access_decision":
             self._debug_handle_decision(msg)
         elif action == "debug_revoke_grant":
@@ -3104,6 +3277,11 @@ class MainWindow:
             running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
             if running:
                 asyncio.create_task(self._restart_xray_after_routing_change())
+        elif key == "notification_design":
+            await self._push_settings()
+            running = await asyncio.to_thread(lambda: self.xray_manager.is_running)
+            if running:
+                asyncio.create_task(self._restart_xray_after_routing_change())
         elif key in ("autostart_enabled", "autostart_background"):
             await self._sync_autostart()
         elif key == "subscription_auto_update_enabled":
@@ -3167,6 +3345,10 @@ class MainWindow:
             "proxy_port":                      self.xray_manager.proxy_port,
             "routing_set":                     self.config.get("routing_set"),
             "routing_enabled":                 bool(self.config.get("routing_enabled", True)),
+            "notification_design":             notification_design.active_name(self.config),
+            "notification_designs":            notification_design.list_designs(),
+            "notification_icons":              notification_design.ICONS,
+            "notification_stats_catalog":      notification_design.xray_stats.STATS_CATALOG,
             "auto_update_enabled":             bool(self.config.get("auto_update_enabled", True)),
             "autostart_enabled":               bool(self.config.get("autostart_enabled", False)),
             "autostart_actual":                self._autostart_actual,
@@ -3494,6 +3676,109 @@ class MainWindow:
             await self._push_js_safe(js)
         else:
             self._queue_js_state("routing", data)
+
+    # ------------------------------------------------------------------
+    # Дизайны уведомления VPN
+    # ------------------------------------------------------------------
+    async def _handle_notification_design_save(self, msg: dict) -> None:
+        name = str(msg.get("name") or "").strip()
+        design = msg.get("design")
+        if not name or not isinstance(design, dict):
+            logger.warning("notification_design_save: нет name/design")
+            return
+        try:
+            saved = await asyncio.to_thread(
+                notification_design.save_design, name, design
+            )
+        except Exception as e:
+            logger.warning("notification_design_save: %s", e)
+            await self._push_js_safe(
+                "window.showNotice && window.showNotice("
+                + json.dumps(f"Не удалось сохранить дизайн: {e}", ensure_ascii=False)
+                + ");"
+            )
+            return
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_notification_design_delete(self, name) -> None:
+        try:
+            await asyncio.to_thread(notification_design.delete_design, str(name or ""))
+        except Exception as e:
+            logger.warning("notification_design_delete: %s", e)
+            return
+        if self.config.get("notification_design") == name:
+            self.config.set("notification_design", notification_design.DEFAULT_NAME)
+            self.config.save()
+        await self._push_settings()
+
+    async def _handle_notification_design_select(self, name) -> None:
+        safe = notification_design.safe_name(str(name or ""))
+        if not notification_design.design_path(safe).is_file():
+            logger.warning("notification_design_select: нет дизайна %r", safe)
+            return
+        self.config.set("notification_design", safe)
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_iface_import(self) -> None:
+        try:
+            content = await iface_io.pick_open_text(
+                self.app, self.window, title="Импорт конфига интерфейса"
+            )
+        except Exception as e:
+            logger.warning("iface_import: %s", e)
+            await self._show_notice(f"Не удалось открыть файл: {e}")
+            return
+        if content is None:
+            return
+        try:
+            data = json.loads(content)
+            if not isinstance(data, dict):
+                raise ValueError("ожидается JSON-объект")
+            kind = str(data.get("type") or "").strip()
+            if kind != "notification":
+                raise ValueError("неизвестный тип конфига")
+            name = str(data.get("name") or "").strip()
+            if not name:
+                raise ValueError("в конфиге нет поля name")
+            saved = await asyncio.to_thread(
+                notification_design.save_design, name, data
+            )
+        except Exception as e:
+            logger.warning("iface_import: %s", e)
+            await self._show_notice(f"Не удалось импортировать конфиг: {e}")
+            return
+        self.config.set("notification_design", saved["name"])
+        self.config.save()
+        await self._push_settings()
+
+    async def _handle_iface_export(self, kind, name) -> None:
+        if str(kind or "") != "notification":
+            logger.warning("iface_export: неизвестный тип %r", kind)
+            return
+        try:
+            design = await asyncio.to_thread(
+                notification_design.read_design, str(name or "")
+            )
+        except Exception as e:
+            logger.warning("iface_export: %s", e)
+            await self._show_notice(f"Не удалось прочитать дизайн: {e}")
+            return
+        payload = json.dumps(design, ensure_ascii=False, indent=2) + "\n"
+        filename = f"notify-design-{design['name']}.json"
+        try:
+            saved = await iface_io.pick_save_text(
+                self.app, self.window, filename, payload,
+                title="Экспорт конфига интерфейса",
+            )
+        except Exception as e:
+            logger.warning("iface_export: %s", e)
+            await self._show_notice(f"Не удалось сохранить файл: {e}")
+            return
+        if saved:
+            logger.info("iface_export: сохранён %s", filename)
 
     # ------------------------------------------------------------------
     # Пинг всех конфигов
@@ -3865,8 +4150,60 @@ class MainWindow:
                             speed_up = speed_down = 0.0
                         prev_up, prev_down = up, down
                         prev_t = now
+                    design = notification_design.active_design(self.config)
+                    state_text = (
+                        "Пауза" if await android_vpn.is_paused()
+                        else ("Подключено" if running else "Отключено")
+                    )
+                    enabled = notification_design.xray_stats.enabled_ids(
+                        design.get("stats")
+                    )
+                    extra_stats = await asyncio.to_thread(
+                        self.xray_manager.query_stats, enabled
+                    )
+                    extra = {
+                        "inbound_up": notification_design.format_bytes(
+                            extra_stats.get("inbound_up", up)
+                        ),
+                        "inbound_down": notification_design.format_bytes(
+                            extra_stats.get("inbound_down", down)
+                        ),
+                        "proxy_up": notification_design.format_bytes(
+                            extra_stats.get("proxy_up", 0)
+                        ),
+                        "proxy_down": notification_design.format_bytes(
+                            extra_stats.get("proxy_down", 0)
+                        ),
+                        "outbound_up": notification_design.format_bytes(
+                            extra_stats.get("outbound_up", 0)
+                        ),
+                        "outbound_down": notification_design.format_bytes(
+                            extra_stats.get("outbound_down", 0)
+                        ),
+                        "user_up": notification_design.format_bytes(
+                            extra_stats.get("user_up", 0)
+                        ),
+                        "user_down": notification_design.format_bytes(
+                            extra_stats.get("user_down", 0)
+                        ),
+                        "online_users": str(extra_stats.get("online_users", 0)),
+                        "system": str(extra_stats.get("system", 0)),
+                    }
+                    rendered = notification_design.render(
+                        design, name, state_text,
+                        int(speed_down), int(speed_up), down, up,
+                        extra=extra,
+                    )
+                    stats_mask = ",".join(enabled)
                     android_vpn.update_notification(
-                        name, up, down, int(speed_up), int(speed_down)
+                        rendered["title"], up, down, int(speed_up), int(speed_down),
+                        content=rendered["content"],
+                        subtext=rendered["subtext"],
+                        body=rendered["body"],
+                        icon=rendered["icon"],
+                        show_pause=rendered["show_pause"],
+                        show_disconnect=rendered["show_disconnect"],
+                        stats=stats_mask,
                     )
             except asyncio.CancelledError:
                 return

@@ -515,7 +515,7 @@ class ObxodBoxInstaller:
         self._report_progress(60, "Files installed")
 
     def create_shortcuts(self):
-        """Create desktop and start menu shortcuts."""
+        """Create desktop and start menu shortcuts, repairing existing ones."""
         if not self.config.create_shortcut:
             return
 
@@ -526,6 +526,9 @@ class ObxodBoxInstaller:
             logger.warning(f"start.bat not found at {start_bat}, skipping shortcuts")
             return
 
+        # Repair any existing shortcuts (broken or from old versions without icons)
+        self._repair_existing_shortcuts()
+
         # Create shortcuts using PowerShell
         self._create_windows_shortcut(
             self.install_path,
@@ -535,6 +538,57 @@ class ObxodBoxInstaller:
         )
 
         self._report_progress(80, "Shortcuts created")
+
+    def _repair_existing_shortcuts(self):
+        """Find existing Obxod-BOX shortcuts and fix their target, arguments,
+        working directory, and icon path so broken/old-version shortcuts work."""
+        import os
+
+        comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+        start_bat = self.install_path / "start.bat"
+        icon_path = self.install_path / "assets" / "icon.ico"
+        work_dir = str(self.install_path)
+        arguments = f'/d /c "{start_bat}"'
+        target_path = comspec
+
+        locations = []
+        desktop = os.environ.get("USERPROFILE", "")
+        if desktop:
+            locations.append(Path(desktop) / "Obxod-BOX.lnk")
+        programs = os.environ.get("APPDATA", "")
+        if programs:
+            locations.append(
+                Path(programs) / "Microsoft" / "Windows" / "Start Menu"
+                / "Programs" / "Obxod-BOX" / "Obxod-BOX.lnk"
+            )
+
+        ps_lines = [
+            "$WshShell = New-Object -ComObject WScript.Shell",
+            f'$targetPath = "{target_path}"',
+            f'$arguments = "{arguments}"',
+            f'$workDir = "{work_dir}"',
+            f'$iconPath = "{icon_path}"',
+        ]
+
+        for loc in locations:
+            ps_lines.append(f'$lnkPath = "{loc}"')
+            ps_lines.append("if (Test-Path $lnkPath) {")
+            ps_lines.append("  $shortcut = $WshShell.CreateShortcut($lnkPath)")
+            ps_lines.append("  $shortcut.TargetPath = $targetPath")
+            ps_lines.append("  $shortcut.Arguments = $arguments")
+            ps_lines.append("  $shortcut.WorkingDirectory = $workDir")
+            ps_lines.append('  $shortcut.Description = "Obxod-BOX VPN Client"')
+            ps_lines.append('  if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }')
+            ps_lines.append("  $shortcut.Save()")
+            ps_lines.append("  Write-Host \"Repaired: $lnkPath\"")
+            ps_lines.append("}")
+
+        ps_script = "\n".join(ps_lines)
+
+        try:
+            self._run_command(["powershell", "-NoProfile", "-Command", ps_script])
+        except InstallerError as e:
+            logger.warning(f"Failed to repair existing shortcuts: {e}")
 
     def _create_windows_shortcut(self, work_dir: Path, name: str,
                                   desktop: bool = True, start_menu: bool = True):

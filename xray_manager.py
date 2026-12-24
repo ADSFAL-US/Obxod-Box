@@ -1265,8 +1265,25 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         if sys.platform == "win32":
             ps_command = (
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-                "Get-NetAdapter | Where-Object Status -eq 'Up' "
-                "| Select-Object -First 1 -ExpandProperty Name"
+                "$physical = Get-NetAdapter -Physical "
+                "-ErrorAction SilentlyContinue | Where-Object Status -eq 'Up'; "
+                "$family = 'IPv4'; $prefix = '0.0.0.0/0'; "
+                "$routes = @(Get-NetRoute -AddressFamily $family "
+                "-DestinationPrefix $prefix -PolicyStore ActiveStore "
+                "-ErrorAction SilentlyContinue); "
+                "if (-not $routes) { $family = 'IPv6'; $prefix = '::/0'; "
+                "$routes = @(Get-NetRoute -AddressFamily $family "
+                "-DestinationPrefix $prefix -PolicyStore ActiveStore "
+                "-ErrorAction SilentlyContinue) }; "
+                "$route = $routes | Sort-Object { "
+                "$_.RouteMetric + (Get-NetIPInterface -InterfaceIndex "
+                "$_.InterfaceIndex -AddressFamily $family "
+                "-ErrorAction SilentlyContinue).InterfaceMetric "
+                "} | Select-Object -First 1; "
+                "if ($route -and $physical) { "
+                "$physical | Where-Object { $_.ifIndex -eq "
+                "$route.InterfaceIndex } | Select-Object -First 1 "
+                "-ExpandProperty Name }"
             )
             try:
                 result = subprocess.run(
@@ -1275,13 +1292,36 @@ class XrayManager:  # pylint: disable=too-many-public-methods
                     timeout=5, check=False,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
-                name = (result.stdout or "").strip()
-                if name and not any(ord(c) < 32 for c in name):
-                    return name
-                logger.warning("PowerShell вернул странное имя интерфейса: %r", name)
             except Exception as e:
-                logger.warning("Не удалось определить физический интерфейс: %s", e)
-            return "Ethernet"
+                logger.exception("Не удалось проверить default route Windows")
+                raise RuntimeError(
+                    "Не удалось проверить сетевой маршрут Windows. "
+                    "Отключите другие VPN и попробуйте снова."
+                ) from e
+
+            name = (result.stdout or "").strip()
+            if result.returncode != 0:
+                logger.warning(
+                    "Проверка default route завершилась с кодом %s: %s",
+                    result.returncode,
+                    (result.stderr or "").strip(),
+                )
+                raise RuntimeError(
+                    "Не удалось проверить сетевой маршрут Windows. "
+                    "Отключите другие VPN и попробуйте снова."
+                )
+            if name and "\n" not in name and not any(ord(c) < 32 for c in name):
+                return name
+
+            logger.warning(
+                "Default route Windows не соответствует единственному "
+                "активному физическому адаптеру: %r",
+                name,
+            )
+            raise RuntimeError(
+                "Маршрут по умолчанию проходит через другой VPN или виртуальный "
+                "адаптер. Отключите другие VPN и попробуйте снова."
+            )
 
         # Linux / macOS: физический iface с default route (не TUN)
         try:

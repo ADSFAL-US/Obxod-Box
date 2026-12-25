@@ -99,6 +99,16 @@ STATS_CATALOG: list[dict[str, Any]] = [
         "placeholders": ["online_users"],
     },
     {
+        "id": "latency",
+        "label": "Пинг и джиттер",
+        "group": "Качество",
+        "description": (
+            "Пинг и джиттер активного туннеля через keep-alive соединение. "
+            "На лимитных сетях не измеряется (плейсхолдеры пустые)."
+        ),
+        "placeholders": ["ping", "jitter", "latency"],
+    },
+    {
         "id": "system",
         "label": "Системная статистика",
         "group": "Система",

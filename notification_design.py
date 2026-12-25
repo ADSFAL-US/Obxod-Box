@@ -321,5 +321,8 @@ def sample_preview(design: dict | None) -> dict[str, Any]:
             "user_down": format_bytes(128_000_000),
             "online_users": "1",
             "system": "CPU 2% · RAM 48 МБ",
+            "ping": "42",
+            "jitter": "8",
+            "latency": "42 ms",
         },
     )

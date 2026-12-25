@@ -88,3 +88,24 @@ class ActiveNetworkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IsMeteredTests(unittest.TestCase):
+    def _call(self, caps):
+        activity = _FakeActivity(_FakeCM(caps))
+        with patch.object(android_vpn, "_available", return_value=True), \
+                patch.dict(sys.modules, {"java": _fake_java(activity)}):
+            return android_vpn.is_metered()
+
+    def test_not_metered_when_capability_present(self):
+        # NET_CAPABILITY_NOT_METERED == 11, INTERNET == 12
+        caps = _FakeCaps({11, 12}, {1})
+        self.assertIs(self._call(caps), False)
+
+    def test_metered_when_capability_absent(self):
+        caps = _FakeCaps({12}, {0})
+        self.assertIs(self._call(caps), True)
+
+    def test_none_when_unavailable(self):
+        with patch.object(android_vpn, "_available", return_value=False):
+            self.assertIsNone(android_vpn.is_metered())

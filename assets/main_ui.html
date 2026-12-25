@@ -2839,6 +2839,17 @@
     let pingResults = {};
     let pingBusy = false;
     let pingThresholds = { greenMs: 120, greenJitterMs: 40 };
+    // Отпечаток списка конфигов: сбрасываем pingResults только при реальной
+    // смене набора, а не при простом переключении selectedIndex.
+    let configsFingerprint = '';
+
+    function configsListFingerprint(list) {
+      if (!Array.isArray(list) || !list.length) return '';
+      return list.map(function(c, i) {
+        c = c || {};
+        return [i, c.name || '', c.protocol || '', c.transport || '', c.security || '', c.insecure ? 1 : 0].join('');
+      }).join('');
+    }
 
     function escapeHtml(s) {
       const div = document.createElement('div');
@@ -3086,10 +3097,15 @@
     };
 
     window.setConfigs = function(list, selectedIndex) {
-      configs = Array.isArray(list) ? list : [];
+      const next = Array.isArray(list) ? list : [];
+      const fp = configsListFingerprint(next);
+      if (fp !== configsFingerprint) {
+        configsFingerprint = fp;
+        pingResults = {};
+      }
+      configs = next;
       selectedConfigIndex = (typeof selectedIndex === 'number' && selectedIndex >= 0)
         ? selectedIndex : -1;
-      pingResults = {};
       renderConfigCard();
       updateActivePing();
       if (pickerMode === 'config') renderList();
@@ -3100,10 +3116,15 @@
       if (!state || typeof state !== 'object') return;
       providers = Array.isArray(state.providers) ? state.providers : [];
       activeProvider = state.activeProvider || null;
-      configs = Array.isArray(state.configs) ? state.configs : [];
+      const nextConfigs = Array.isArray(state.configs) ? state.configs : [];
+      const fp = configsListFingerprint(nextConfigs);
+      if (fp !== configsFingerprint) {
+        configsFingerprint = fp;
+        pingResults = {};
+      }
+      configs = nextConfigs;
       var si = state.selectedIndex;
       selectedConfigIndex = (typeof si === 'number' && si >= 0) ? si : -1;
-      pingResults = {};
       renderProviderCard();
       renderConfigCard();
       updateActivePing();

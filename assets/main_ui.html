@@ -212,12 +212,14 @@
     bottom: calc(100% + 4px);
     background: #2b2b2b;
     border: 1px solid #4a4a4a;
+    /* Нижняя цветная кромка = индикатор, без второго block-элемента */
+    border-bottom: 3px solid #4a4a4a;
     border-radius: 8px;
-    padding: 3px 10px 6px;
+    padding: 4px 10px;
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.3px;
-    line-height: 1.15;
+    line-height: 1;
     color: #ccc;
     white-space: nowrap;
     box-shadow: 0 2px 8px rgba(0,0,0,0.45);
@@ -228,37 +230,26 @@
     box-sizing: border-box;
     height: auto;
   }
-  .active-ping.visible {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
+  .active-ping.visible { display: inline-block; }
+  .active-ping.good {
+    color: #4ade80;
+    border-color: #2a4a34;
+    border-bottom-color: #4ade80;
   }
-  .active-ping.good { color: #4ade80; border-color: #2a4a34; }
-  .active-ping.mid  { color: #fbbf24; border-color: #4a3d1e; }
-  .active-ping.bad  { color: #ef4444; border-color: #4a2222; }
+  .active-ping.mid {
+    color: #fbbf24;
+    border-color: #4a3d1e;
+    border-bottom-color: #fbbf24;
+  }
+  .active-ping.bad {
+    color: #ef4444;
+    border-color: #4a2222;
+    border-bottom-color: #ef4444;
+  }
   .active-ping .ap-text {
-    display: block;
-    line-height: 1.15;
+    display: inline;
+    line-height: 1;
   }
-  /* Полоска через ::after — без пустого span, который в WebView
-     раздувает высоту за счёт line-box. */
-  .active-ping.has-bar {
-    padding-bottom: 7px;
-  }
-  .active-ping.has-bar::after {
-    content: '';
-    display: block;
-    width: 100%;
-    height: 3px;
-    margin-top: 3px;
-    border-radius: 2px;
-    background: #4a4a4a;
-    flex-shrink: 0;
-  }
-  .active-ping.good.has-bar::after { background: #4ade80; }
-  .active-ping.mid.has-bar::after  { background: #fbbf24; }
-  .active-ping.bad.has-bar::after  { background: #ef4444; }
 
   .picker-list {
     position: absolute;
@@ -3328,7 +3319,7 @@
       if (!el) return;
       const has = Object.prototype.hasOwnProperty.call(pingResults, selectedConfigIndex);
       if (selectedConfigIndex < 0 || !has) {
-        el.classList.remove('visible', 'good', 'mid', 'bad', 'has-bar');
+        el.classList.remove('visible', 'good', 'mid', 'bad');
         el.innerHTML = '';
         return;
       }
@@ -3337,12 +3328,11 @@
       el.classList.remove('good', 'mid', 'bad');
       if (res == null) {
         el.classList.add('bad');
-        el.classList.remove('has-bar');
         el.innerHTML = '<span class="ap-text">×</span>';
         return;
       }
       const disp = pingDisplay(res);
-      el.classList.add(disp.cls, 'has-bar');
+      el.classList.add(disp.cls);
       const jitter = (typeof res.jitter === 'number') ? ` · j ${Math.round(res.jitter)}` : '';
       el.innerHTML = `<span class="ap-text">${disp.txt}${jitter}</span>`;
     }

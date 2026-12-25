@@ -4039,6 +4039,12 @@ class MainWindow:
         prev_up = prev_down = 0
         prev_t = time.monotonic()
         speed_up = speed_down = 0.0
+        # Пинг активного туннеля для уведомления: редко, чтобы не спамить
+        # NotificationManager и не жечь батарею/трафик.
+        last_active_ping_at = 0.0
+        active_ping_interval = 20.0
+        active_ping_ms = ""
+        active_jitter_ms = ""
         while True:
             try:
                 pause_at = android_vpn.pause_requested_at()
@@ -4189,6 +4195,56 @@ class MainWindow:
                         "online_users": str(extra_stats.get("online_users", 0)),
                         "system": str(extra_stats.get("system", 0)),
                     }
+                    # {ping}/{jitter}/{latency} — только на безлимитных сетях
+                    # и только если плейсхолдеры реально используются в шаблоне.
+                    if "latency" in enabled and running:
+                        metered = await asyncio.to_thread(android_vpn.is_metered)
+                        if metered is True:
+                            # Лимитная сеть: не открываем соединение, чистим поля.
+                            self.xray_manager.active_pinger.reset()
+                            active_ping_ms = ""
+                            active_jitter_ms = ""
+                        else:
+                            if now - last_active_ping_at >= active_ping_interval:
+                                last_active_ping_at = now
+                                url = str(
+                                    self.config.get("ping_url", DEFAULT_PING_URL)
+                                )
+                                timeout = float(self.config.get("ping_timeout", 5) or 5)
+                                auth_header = ""
+                                if bool(self.config.get("proxy_auth_enabled", True)):
+                                    user = str(
+                                        self.config.get("proxy_username", "obxod")
+                                    )
+                                    pwd = str(self.config.get("proxy_password", ""))
+                                    if user and pwd:
+                                        from xray_manager import _proxy_auth_header
+                                        auth_header = _proxy_auth_header(user, pwd)
+                                port = int(self.xray_manager.proxy_port)
+                                def _do_measure():
+                                    self.xray_manager.active_pinger.configure(
+                                        port, url, timeout, auth_header
+                                    )
+                                    return self.xray_manager.active_pinger.measure()
+                                result = await asyncio.to_thread(_do_measure)
+                                if result:
+                                    active_ping_ms = str(result.get("ms", ""))
+                                    jitter = result.get("jitter")
+                                    if isinstance(jitter, (int, float)):
+                                        active_jitter_ms = str(int(round(jitter)))
+                                    else:
+                                        active_jitter_ms = ""
+                            # Иначе оставляем предыдущие значения.
+                    else:
+                        if not running:
+                            self.xray_manager.active_pinger.reset()
+                            active_ping_ms = ""
+                            active_jitter_ms = ""
+                    extra["ping"] = active_ping_ms
+                    extra["jitter"] = active_jitter_ms
+                    extra["latency"] = (
+                        f"{active_ping_ms} ms" if active_ping_ms else ""
+                    )
                     rendered = notification_design.render(
                         design, name, state_text,
                         int(speed_down), int(speed_up), down, up,

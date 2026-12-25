@@ -675,6 +675,126 @@ class SupervisorClient:
         return self._send({"cmd": "quit"})
 
 
+class ActiveTunnelPinger:
+    """Долгоживущий замер пинга через уже запущенный локальный прокси.
+
+    Одно keep-alive HTTP-соединение через активный туннель. Рукопожатие
+    делается один раз; последующие замеры — только round-trip по готовому
+    сокету. Это даёт актуальный пинг/джиттер для уведомления с минимальным
+    оверхедом по батарее и трафику.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._session: _PingSession | None = None
+        self._proxy_port: int | None = None
+        self._url: str | None = None
+        self._auth_header: str = ""
+        self._timeout: float = 5.0
+        self._samples: list[float] = []
+        self._max_samples = 5
+        self._last_result: dict | None = None
+        self._last_error: str | None = None
+
+    def reset(self) -> None:
+        with self._lock:
+            if self._session is not None:
+                try:
+                    self._session.close()
+                except Exception as exc:
+                    logger.debug("ActiveTunnelPinger.reset close: %s", exc)
+            self._session = None
+            self._proxy_port = None
+            self._url = None
+            self._auth_header = ""
+            self._samples = []
+            self._last_result = None
+            self._last_error = None
+
+    def configure(
+        self,
+        proxy_port: int,
+        url: str,
+        timeout: float = 5.0,
+        auth_header: str = "",
+    ) -> None:
+        with self._lock:
+            same = (
+                self._session is not None
+                and self._proxy_port == int(proxy_port)
+                and self._url == url
+                and self._auth_header == (auth_header or "")
+            )
+            if same:
+                self._timeout = float(timeout)
+                if self._session is not None:
+                    self._session.timeout = self._timeout
+                return
+            if self._session is not None:
+                try:
+                    self._session.close()
+                except Exception as exc:
+                    logger.debug("ActiveTunnelPinger.configure close: %s", exc)
+            self._session = None
+            self._proxy_port = int(proxy_port)
+            self._url = url
+            self._timeout = float(timeout)
+            self._auth_header = auth_header or ""
+            self._samples = []
+            self._last_result = None
+            self._last_error = None
+
+    def measure(self) -> dict | None:
+        """Один замер по keep-alive соединению. None при ошибке."""
+        with self._lock:
+            if self._proxy_port is None or not self._url:
+                self._last_error = "not configured"
+                return None
+            try:
+                if self._session is None:
+                    self._session = _PingSession(
+                        self._proxy_port,
+                        self._url,
+                        self._timeout,
+                        self._auth_header,
+                    )
+                ms = self._session.request("response")
+            except Exception as exc:
+                self._last_error = str(exc)
+                logger.debug("ActiveTunnelPinger.measure: %s", exc)
+                if self._session is not None:
+                    try:
+                        self._session.close()
+                    except Exception:
+                        pass
+                self._session = None
+                return None
+
+            self._samples.append(float(ms))
+            if len(self._samples) > self._max_samples:
+                self._samples = self._samples[-self._max_samples:]
+            samples = list(self._samples)
+            opts = {"aggregate": "median", "method": "http", "measure": "response"}
+            try:
+                result = build_ping_stats(samples, len(samples), opts)
+            except Exception as exc:
+                self._last_error = str(exc)
+                return None
+            self._last_result = result
+            self._last_error = None
+            return result
+
+    @property
+    def last_result(self) -> dict | None:
+        with self._lock:
+            return dict(self._last_result) if self._last_result else None
+
+    @property
+    def last_error(self) -> str | None:
+        with self._lock:
+            return self._last_error
+
+
 class XrayManager:  # pylint: disable=too-many-public-methods
     def __init__(self, app):
         self.app = app
@@ -715,6 +835,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._api_socket: str | None = None
 
         self._last_raw_config: dict | None = None
+        self.active_pinger = ActiveTunnelPinger()
 
         # Event loop, к которому привязан менеджер.
         # Нужен, чтобы запускать/отменять asyncio-задачи из рабочих потоков
@@ -2375,6 +2496,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
             self._current_inbound_ports = []
             self._current_had_tun = False
             self._runtime_config = {}
+            self.active_pinger.reset()
             self._set_status(STATUS_STOPPED, "Отключено")
             return
 
@@ -2399,6 +2521,7 @@ class XrayManager:  # pylint: disable=too-many-public-methods
         self._current_had_tun = False
         self._runtime_config = {}
         self._last_exit_code = None
+        self.active_pinger.reset()
         self._set_status(STATUS_STOPPED, "")
 
     def _cancel_loop_tasks(self) -> None:

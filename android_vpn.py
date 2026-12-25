@@ -332,6 +332,33 @@ def active_network() -> tuple[str | None, bool]:
         return None, False
 
 
+def is_metered() -> bool | None:
+    """True если активная сеть лимитная (metered), False если безлимит.
+
+    None — платформа не Android / не удалось определить. На лимитных
+    сетях не держим отдельное соединение для пинга в уведомлении, чтобы
+    не жечь трафик и батарею.
+    """
+    if not _available():
+        return None
+    try:
+        context = _context()
+        cm = context.getSystemService("connectivity")
+        if cm is None:
+            return None
+        network = cm.getActiveNetwork()
+        if network is None:
+            return None
+        caps = cm.getNetworkCapabilities(network)
+        if caps is None:
+            return None
+        # NET_CAPABILITY_NOT_METERED == 11
+        return not bool(caps.hasCapability(11))
+    except Exception as e:
+        logger.debug("is_metered: %s", e)
+        return None
+
+
 def pause_requested_at() -> int:
     """Момент последнего запроса паузы (мс) или 0."""
     if not _available():
